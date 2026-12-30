@@ -198,7 +198,7 @@ done
 radv_link_flags=("${flags[@]}" --wrap=sceAgcInit)
 mapfile -t libs < <(find "$out/llama" -name '*.a' | sort)
 "$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --eh-frame-hdr "${radv_link_flags[@]}" \
-    --version-script "$vk/tooling/native/app-symbols.map" --exclude-libs=ALL \
+    --version-script "$vk/tooling/native/app-symbols.map" --exclude-libs=ALL -z nodynamic-undefined-weak \
     -e _start -o "$out/llvm-pie.elf" \
     "$obj/app_crt.o" "$obj/app_cpp_runtime.o" "$obj/main.o" "$obj/display.o" "$obj/model_plan.o" "$obj/settings.o" "$obj/fetch.o" "$obj/market.o" "$obj/sha256.o" "$obj/dashboard.o" "$obj/stats.o" \
     --start-group "${libs[@]}" "$obj/libps5lm_kit.a" "$obj/libps5app_compat.a" "$out/gl/libps5lm_gl.a" --end-group \
@@ -208,7 +208,10 @@ mapfile -t libs < <(find "$out/llama" -name '*.a' | sort)
 "$tool" link --in "$out/llvm-pie.elf" --out "$out/eboot.elf" \
     --stub-dir "$sdk/target/lib" --stub "$out/stubs/libSceAgc.so" \
     --stub "$out/stubs/libSceAgcDriver.so" --module-sdk 0x02000009 \
-    --companion-sdk 0x08050001 --file-name eboot.elf
+    --companion-sdk 0x08050001 --file-name eboot.elf || {
+    "$sdk/bin/llvm-readelf" --dyn-syms "$out/llvm-pie.elf" 2>/dev/null | grep -E 'UND|WEAK' | head -n 30 >&2 || true
+    exit 2
+}
 
 title_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["titleId"])' "$param")
 app="$out/title/$title_id"
@@ -220,9 +223,13 @@ cp "$param" "$app/sce_sys/param.json"
 # ps5/app/sce_sys/source by PS5_Vulkan's asset tools, and only when it changes.
 if [ ! -f "$sce_sys/pic0.dds" ] || [ "$sce_sys/source/background.svg" -nt "$sce_sys/pic0.dds" ]; then
     mkdir -p "$out/assets"
-    MAGICK_BIN=$(command -v magick || command -v convert || true)
-    [ -n "$MAGICK_BIN" ] || { echo "build-app: missing magick/convert (ImageMagick)" >&2; exit 2; }
-    "$MAGICK_BIN" "$sce_sys/source/background.svg" "$out/assets/background.png"
+    if command -v rsvg-convert >/dev/null 2>&1; then
+        rsvg-convert -w 3840 -h 2160 "$sce_sys/source/background.svg" -o "$out/assets/background.png"
+    else
+        MAGICK_BIN=$(command -v magick || command -v convert || true)
+        [ -n "$MAGICK_BIN" ] || { echo "build-app: missing rsvg-convert/magick/convert" >&2; exit 2; }
+        "$MAGICK_BIN" "$sce_sys/source/background.svg" "$out/assets/background.png"
+    fi
     (cd "$vk" && bash tools/setup-asset-dependencies.sh > /dev/null &&
         bash tools/prepare-assets.sh --icon "$sce_sys/icon0.png" --background "$out/assets/background.png" \
             --output-directory "$out/assets" > /dev/null)
