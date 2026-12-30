@@ -73,6 +73,7 @@ done
 flags="-DSUBPROCESS_HAVE_CWD=0 -I$headers/include"
 # llama.cpp throws, catches and uses dynamic_cast; the PS5 target turns
 # exceptions and RTTI off by default.
+mkdir -p "$out"
 cxxflags="$flags -fexceptions -fcxx-exceptions -frtti"
 cmake -S "$llama" -B "$out/llama" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$root/ps5/app/toolchain.cmake" \
