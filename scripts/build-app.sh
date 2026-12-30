@@ -197,12 +197,14 @@ for f in "${radv_link_flags[@]}"; do
 done
 radv_link_flags=("${flags[@]}" --wrap=sceAgcInit)
 mapfile -t libs < <(find "$out/llama" -name '*.a' | sort)
-# Mesa's radv_entrypoints.c leaves unimplemented entrypoints as weak undefined
-# symbols meant to resolve to NULL. Under LLVM 18 ld.lld (-pie), emit
-# PROVIDE_HIDDEN(sym = 0) so they become SHN_ABS 0 (NULL, not in .dynsym)
-# without overriding any defined symbol or SDK stub import.
+# Mesa's radv/wsi/runtime entrypoints leave unimplemented Vulkan functions as
+# weak undefined symbols meant to resolve to NULL. Under LLVM 18 ld.lld (-pie),
+# emit PROVIDE_HIDDEN(sym = 0) ONLY for Mesa's 5 --weak Vulkan dispatch
+# prefixes so they become SHN_ABS 0 (not in .dynsym) without shadowing real
+# libc/libkernel weak references like pthread_mutexattr_*.
 "$sdk/bin/llvm-nm" "$archive" 2>/dev/null | python3 -c '
 import sys
+prefixes = ("radv_", "threaded_", "wsi_", "vk_common_", "vk_cmd_enqueue_")
 weak_undef, defined = set(), set()
 for line in sys.stdin:
     parts = line.split()
@@ -211,9 +213,10 @@ for line in sys.stdin:
     elif len(parts) >= 3 and parts[1] in ("T", "D", "R", "B", "C", "W", "V", "A", "G", "S"):
         defined.add(parts[2])
 for s in sorted(weak_undef - defined):
-    print(f"PROVIDE_HIDDEN({s} = 0);")
+    if s.startswith(prefixes):
+        print(f"PROVIDE_HIDDEN({s} = 0);")
 ' > "$out/radv-weak-null.ld"
-echo "build-app: $(wc -l < "$out/radv-weak-null.ld") weak RADV symbols mapped to PROVIDE_HIDDEN(0)"
+echo "build-app: $(wc -l < "$out/radv-weak-null.ld") weak Vulkan symbols mapped to PROVIDE_HIDDEN(0)"
 "$sdk/bin/prospero-lld" "${radv_linker_script[@]}" -T "$out/radv-weak-null.ld" --eh-frame-hdr "${radv_link_flags[@]}" \
     --version-script "$vk/tooling/native/app-symbols.map" --exclude-libs=ALL \
     -e _start -o "$out/llvm-pie.elf" \
@@ -222,6 +225,13 @@ echo "build-app: $(wc -l < "$out/radv-weak-null.ld") weak RADV symbols mapped to
     "$out/stubs/libSceAgc.so" "$out/stubs/libSceAgcDriver.so" \
     "${radv_link_inputs[@]}" \
     --as-needed "$sdk"/target/lib/*.so
+dyn_undef=$("$sdk/bin/llvm-nm" -D -u "$out/llvm-pie.elf" 2>/dev/null | awk '{print $NF}')
+for req in pthread_mutexattr_init pthread_mutexattr_settype pthread_mutexattr_destroy; do
+    if ! grep -qx "$req" <<<"$dyn_undef"; then
+        echo "build-app: missing required dynamic import $req in llvm-pie.elf" >&2
+        exit 2
+    fi
+done
 "$tool" link --in "$out/llvm-pie.elf" --out "$out/eboot.elf" \
     --stub-dir "$sdk/target/lib" --stub "$out/stubs/libSceAgc.so" \
     --stub "$out/stubs/libSceAgcDriver.so" --module-sdk 0x02000009 \
