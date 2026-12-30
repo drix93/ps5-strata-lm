@@ -74,21 +74,25 @@ flags="-DSUBPROCESS_HAVE_CWD=0 -I$headers/include"
 # llama.cpp throws, catches and uses dynamic_cast; the PS5 target turns
 # exceptions and RTTI off by default.
 mkdir -p "$out"
-cxxflags="$flags -fexceptions -fcxx-exceptions -frtti"
-cmake -S "$llama" -B "$out/llama" -G Ninja \
-    -DCMAKE_TOOLCHAIN_FILE="$root/ps5/app/toolchain.cmake" \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$cxxflags" \
-    -DBUILD_SHARED_LIBS=OFF -DGGML_BACKEND_DL=OFF -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=OFF \
-    -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON -DGGML_AVX512=OFF \
-    -DGGML_OPENMP=OFF -DGGML_CCACHE=OFF -DGGML_VULKAN=ON \
-    -DVulkan_INCLUDE_DIR="$headers/include" -DVulkan_LIBRARY="$archive" \
-    -DVulkan_GLSLC_EXECUTABLE="$(command -v glslc)" -DSPIRV-Headers_DIR="$headers/cmake" \
-    -DMATH_LIBRARY=SceLibcInternal \
-    -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_COMMON=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
-    -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON > "$out.configure.log" 2>&1 ||
-    { tail -30 "$out.configure.log" >&2; exit 1; }
-cmake --build "$out/llama" --target llama-server-impl
+if [ "${LLAMA_PREBUILT:-0}" = "1" ] && [ -f "$out/llama/tools/server/libllama-server-impl.a" ]; then
+    echo "build-app: reusing cached llama.cpp static build"
+else
+    cxxflags="$flags -fexceptions -fcxx-exceptions -frtti"
+    cmake -S "$llama" -B "$out/llama" -G Ninja \
+        -DCMAKE_TOOLCHAIN_FILE="$root/ps5/app/toolchain.cmake" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$cxxflags" \
+        -DBUILD_SHARED_LIBS=OFF -DGGML_BACKEND_DL=OFF -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=OFF \
+        -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON -DGGML_AVX512=OFF \
+        -DGGML_OPENMP=OFF -DGGML_CCACHE=OFF -DGGML_VULKAN=ON \
+        -DVulkan_INCLUDE_DIR="$headers/include" -DVulkan_LIBRARY="$archive" \
+        -DVulkan_GLSLC_EXECUTABLE="$(command -v glslc)" -DSPIRV-Headers_DIR="$headers/cmake" \
+        -DMATH_LIBRARY=SceLibcInternal \
+        -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_COMMON=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
+        -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON > "$out.configure.log" 2>&1 ||
+        { tail -30 "$out.configure.log" >&2; exit 1; }
+    cmake --build "$out/llama" --target llama-server-impl
+fi
 
 # The app's own objects, and the title's start code from PS5_Vulkan.
 obj="$out/obj"
@@ -197,26 +201,59 @@ for f in "${radv_link_flags[@]}"; do
 done
 radv_link_flags=("${flags[@]}" --wrap=sceAgcInit)
 mapfile -t libs < <(find "$out/llama" -name '*.a' | sort)
-# Mesa's radv/wsi/runtime entrypoints leave unimplemented Vulkan functions as
-# weak undefined symbols meant to resolve to NULL. Under LLVM 18 ld.lld (-pie),
-# emit PROVIDE_HIDDEN(sym = 0) ONLY for Mesa's 5 --weak Vulkan dispatch
-# prefixes so they become SHN_ABS 0 (not in .dynsym) without shadowing real
-# libc/libkernel weak references like pthread_mutexattr_*.
-"$sdk/bin/llvm-nm" "$archive" 2>/dev/null | python3 -c '
+# Emit PROVIDE_HIDDEN(sym = 0) ONLY for weak-undefined symbols in
+# libvulkan_radeon.ps5.a that are NOT defined in the archive AND NOT exported
+# by any SDK stub (.so), runtime archive (.a), or --defsym override.
+"$sdk/bin/llvm-nm" "$archive" > "$out/radv-syms.txt" 2>/dev/null || true
+"$sdk/bin/llvm-nm" --defined-only -D "$sdk"/target/lib/*.so "$out/stubs/libSceAgc.so" "$out/stubs/libSceAgcDriver.so" > "$out/sdk-so-syms.txt" 2>/dev/null || true
+"$sdk/bin/llvm-nm" --defined-only \
+    "$sdk/target/lib/libps5platform.a" "$sdk/target/lib/libc++.a" "$sdk/target/lib/libc++abi.a" \
+    "$sdk/target/lib/libunwind.a" "$obj/libps5app_compat.a" > "$out/rt-a-syms.txt" 2>/dev/null || true
+defsyms=()
+for f in "${radv_link_flags[@]}"; do
+    case $f in --defsym=*) tmp=${f#--defsym=}; defsyms+=("${tmp%%=*}") ;; esac
+done
+python3 - "$out/radv-syms.txt" "$out/sdk-so-syms.txt" "$out/rt-a-syms.txt" "$out/radv-weak-null.ld" "${defsyms[@]}" <<'PYEOF'
 import sys
-prefixes = ("radv_", "threaded_", "wsi_", "vk_common_", "vk_cmd_enqueue_")
+
+radv_path, sdk_so_path, rt_a_path, out_path = sys.argv[1:5]
+defsyms = set(sys.argv[5:])
+
 weak_undef, defined = set(), set()
-for line in sys.stdin:
-    parts = line.split()
-    if len(parts) == 2 and parts[0] == "w":
-        weak_undef.add(parts[1])
-    elif len(parts) >= 3 and parts[1] in ("T", "D", "R", "B", "C", "W", "V", "A", "G", "S"):
-        defined.add(parts[2])
-for s in sorted(weak_undef - defined):
-    if s.startswith(prefixes):
-        print(f"PROVIDE_HIDDEN({s} = 0);")
-' > "$out/radv-weak-null.ld"
-echo "build-app: $(wc -l < "$out/radv-weak-null.ld") weak Vulkan symbols mapped to PROVIDE_HIDDEN(0)"
+def_types = {"T", "D", "R", "B", "C", "W", "V", "A", "G", "S"}
+with open(radv_path, "r", errors="replace") as f:
+    for line in f:
+        s = line.strip()
+        if not s or s.endswith(":"):
+            continue
+        p = s.split()
+        if len(p) == 2 and p[0] == "w":
+            weak_undef.add(p[1])
+        elif len(p) >= 3 and p[1] in def_types:
+            defined.add(p[2])
+
+sdk_and_rt = set(defsyms)
+for path in (sdk_so_path, rt_a_path):
+    with open(path, "r", errors="replace") as f:
+        for line in f:
+            s = line.strip()
+            if not s or s.endswith(":"):
+                continue
+            p = s.split()
+            if len(p) >= 2 and p[-2] in def_types | {"t", "d", "r", "b", "w", "v", "i", "u"}:
+                sdk_and_rt.add(p[-1])
+
+candidates = weak_undef - defined
+null_syms = sorted(candidates - sdk_and_rt)
+preserved = sorted(candidates & sdk_and_rt)
+
+with open(out_path, "w") as out:
+    for sym in null_syms:
+        out.write(f"PROVIDE_HIDDEN({sym} = 0);\n")
+
+print(f"build-app: {len(null_syms)} weak RADV symbols mapped to PROVIDE_HIDDEN(0)")
+print(f"build-app: {len(preserved)} weak RADV symbols preserved for SDK/runtime: {', '.join(preserved[:20])}")
+PYEOF
 "$sdk/bin/prospero-lld" "${radv_linker_script[@]}" -T "$out/radv-weak-null.ld" --eh-frame-hdr "${radv_link_flags[@]}" \
     --version-script "$vk/tooling/native/app-symbols.map" --exclude-libs=ALL \
     -e _start -o "$out/llvm-pie.elf" \
@@ -235,12 +272,24 @@ done
 "$tool" link --in "$out/llvm-pie.elf" --out "$out/eboot.elf" \
     --stub-dir "$sdk/target/lib" --stub "$out/stubs/libSceAgc.so" \
     --stub "$out/stubs/libSceAgcDriver.so" --module-sdk 0x02000009 \
-    --companion-sdk 0x08050001 --file-name eboot.elf || {
-    if command -v readelf >/dev/null 2>&1; then
-        readelf --dyn-syms --wide "$out/llvm-pie.elf" 2>/dev/null | grep -E 'UND|WEAK' | head -n 40 >&2 || true
-    else
-        "$sdk/bin/llvm-nm" -D -u "$out/llvm-pie.elf" 2>/dev/null | head -n 40 >&2 || true
-    fi
+    --companion-sdk 0x08050001 --file-name eboot.elf > "$out/native-link.log" 2>&1 || {
+    "$sdk/bin/llvm-nm" -D -u "$out/llvm-pie.elf" 2>/dev/null | python3 - "$out/sdk-so-syms.txt" <<'PYEOF'
+import sys
+sdk_so = set()
+with open(sys.argv[1], "r", errors="replace") as f:
+    for line in f:
+        s = line.strip()
+        if not s or s.endswith(":"):
+            continue
+        p = s.split()
+        if len(p) >= 2:
+            sdk_so.add(p[-1])
+for line in sys.stdin:
+    p = line.split()
+    if p and p[-1] not in sdk_so:
+        print(f"UNRESOLVED_NOT_IN_SDK: {p[-1]}", file=sys.stderr)
+PYEOF
+    cat "$out/native-link.log" >&2
     exit 2
 }
 

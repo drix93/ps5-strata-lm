@@ -214,6 +214,7 @@ jobs:
             echo "Using PS5_OPENGL_SDK=$GLSDK"
             PS5_VULKAN_ROOT="$PWD/.deps/src/PS5_Vulkan" \
             PS5_OPENGL_SDK="$GLSDK" \
+            LLAMA_PREBUILT="${{ steps.llama-cache.outputs.cache-hit == 'true' && '1' || '0' }}" \
             bash scripts/build-app.sh
             bash scripts/release-app.sh
             ls -lh build/release/
