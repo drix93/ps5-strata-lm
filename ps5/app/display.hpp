@@ -7,6 +7,8 @@ class Renderer;
 
 namespace ps5lm {
 
+void boot_trace(const char * msg);
+
 // The TV, through ps5-opengl: one OpenGL 4.6 context, presented at vsync.
 class Display {
   public:

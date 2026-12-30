@@ -73,41 +73,52 @@ bool fail(const char * what) {
 }  // namespace
 
 bool Display::open(int width, int height) {
+    boot_trace("Display::open: eglGetDisplay");
     g_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     if (g_display == EGL_NO_DISPLAY) {
         return fail("eglGetDisplay");
     }
+    boot_trace("Display::open: eglSetDisplayModePS5");
     if (!eglSetDisplayModePS5(g_display, width, height)) {
         fail("eglSetDisplayModePS5");
     }
     EGLint major = 0, minor = 0, count = 0;
     EGLConfig config = nullptr;
+    boot_trace("Display::open: eglInitialize");
     if (!eglInitialize(g_display, &major, &minor)) {
         return fail("eglInitialize");
     }
+    boot_trace("Display::open: eglBindAPI");
     if (!eglBindAPI(EGL_OPENGL_API)) {
         return fail("eglBindAPI");
     }
+    boot_trace("Display::open: eglChooseConfig");
     if (!eglChooseConfig(g_display, kConfig, &config, 1, &count) || count != 1) {
         return fail("eglChooseConfig");
     }
     // The PS5 backend owns the window: native handle 0.
+    boot_trace("Display::open: eglCreateWindowSurface");
     g_surface = eglCreateWindowSurface(g_display, config, (EGLNativeWindowType) 0, nullptr);
     if (g_surface == EGL_NO_SURFACE) {
         return fail("eglCreateWindowSurface");
     }
+    boot_trace("Display::open: eglCreateContext");
     g_context = eglCreateContext(g_display, config, EGL_NO_CONTEXT, kContext);
     if (g_context == EGL_NO_CONTEXT) {
         return fail("eglCreateContext");
     }
+    boot_trace("Display::open: eglMakeCurrent");
     if (!eglMakeCurrent(g_display, g_surface, g_surface, g_context)) {
         return fail("eglMakeCurrent");
     }
+    boot_trace("Display::open: eglQuerySurface/eglSwapInterval");
     eglQuerySurface(g_display, g_surface, EGL_WIDTH, &width_);
     eglQuerySurface(g_display, g_surface, EGL_HEIGHT, &height_);
     eglSwapInterval(g_display, 1);
+    boot_trace("Display::open: glGetString(GL_RENDERER)");
     std::printf("ps5lm-app: display: egl %d.%d, %dx%d, %s\n", major, minor, width_, height_,
                 (const char *) glGetString(GL_RENDERER));
+    boot_trace("Display::open: ok");
     return true;
 }
 

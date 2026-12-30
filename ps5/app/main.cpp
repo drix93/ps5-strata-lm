@@ -847,10 +847,41 @@ bool load_font(hui::gfx::Renderer & renderer, const char * name, hui::gfx::Font 
 
 }  // namespace
 
+namespace ps5lm {
+
+__attribute__((noinline, visibility("hidden"))) void boot_trace(const char * msg) {
+    static bool opened = false;
+    const int   flags  = O_WRONLY | O_CREAT | (opened ? O_APPEND : O_TRUNC) | O_SYNC;
+    const int   fd     = open("/data/ps5-drive/boot-trace.log", flags, 0666);
+    if (fd < 0) {
+        return;
+    }
+    opened = true;
+    if (msg != nullptr) {
+        (void) write(fd, msg, std::strlen(msg));
+    }
+    (void) write(fd, "\n", 1);
+    (void) fsync(fd);
+    close(fd);
+}
+
+}  // namespace ps5lm
+
+__attribute__((constructor(101))) static void ps5lm_boot_ctor() {
+    ps5lm::boot_trace("boot-trace: v0.9.0-diag ctor_101");
+}
+
 int main(int, char **) {
+    ps5lm::boot_trace("main: entry");
     // /data first: the log, the settings and the model to load live there.
     const std::string data = open_data();
     set_dir(data.rfind("closed", 0) == 0 ? "/download0/PS5LM" : "/data/PS5LM");
+    {
+        char buf[256];
+        std::snprintf(buf, sizeof(buf), "build: v0.9.0-diag boot_trace=%#llx data=%s kDir=%s",
+                      (unsigned long long) (uintptr_t) (void *) &ps5lm::boot_trace, data.c_str(), kDir.c_str());
+        ps5lm::boot_trace(buf);
+    }
     mkdir(kDir.c_str(), 0777);
     mkdir(kModels.c_str(), 0777);
     // stdout and stderr to a file the PC can fetch over FTP.
@@ -861,6 +892,7 @@ int main(int, char **) {
         setvbuf(stderr, nullptr, _IONBF, 0);
     }
     std::printf("ps5lm-app: version " PS5LM_VERSION "\n");
+    ps5lm::boot_trace("main: before mem_info");
     {
         // What the title was given: param.json's kernel block sets the
         // flexible part.
@@ -870,6 +902,7 @@ int main(int, char **) {
         std::printf("ps5lm-app: direct memory %.2f GiB, flexible %.2f GiB configured, %.2f GiB free\n",
                     sceKernelGetDirectMemorySize() / 1073741824.0, flex_cfg / 1073741824.0, flex_free / 1073741824.0);
     }
+    ps5lm::boot_trace("main: before fw_info");
     {
         ps5_kernel_sw_version sw = {};
         sw.size = sizeof(sw);
@@ -888,26 +921,47 @@ int main(int, char **) {
     std::printf("ps5lm-app: start\n");
 
     // The screen first: it takes from the same memory as the model.
+    ps5lm::boot_trace("main: before display.open");
     Display display;
     if (!display.open(1920, 1080)) {
+        ps5lm::boot_trace("main: display.open failed");
         std::printf("ps5lm-app: no display\n");
+    } else {
+        ps5lm::boot_trace("main: display.open succeeded");
     }
+    ps5lm::boot_trace("main: before renderer.init");
     hui::gfx::Renderer renderer;
+    const bool r_ok = renderer.init();
+    ps5lm::boot_trace(r_ok ? "main: renderer.init ok" : "main: renderer.init failed");
     hui::gfx::Font regular, semibold, headline, mono;
     hui::ui::Fonts fonts;
-    const bool ui_ok = renderer.init() && load_font(renderer, "inter-regular.huifont", &regular, &fonts.regular) &&
+    ps5lm::boot_trace("main: before load_fonts");
+    const bool ui_ok = r_ok && load_font(renderer, "inter-regular.huifont", &regular, &fonts.regular) &&
                        load_font(renderer, "inter-semibold.huifont", &semibold, &fonts.semibold) &&
                        load_font(renderer, "montserrat-medium.huifont", &headline, &fonts.display) &&
                        load_font(renderer, "dejavu-sans-mono.huifont", &mono, &fonts.mono);
     fonts.pixel = fonts.mono;
     fonts.hand = fonts.regular;
+    ps5lm::boot_trace(ui_ok ? "main: load_fonts ok" : "main: load_fonts failed");
     std::printf("ps5lm-app: dashboard %s\n", ui_ok ? "ready" : "failed");
 
     Models models;
-    for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+    ps5lm::boot_trace("main: before ggml_backend_dev_count");
+    const size_t dev_count = ggml_backend_dev_count();
+    {
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "main: ggml_backend_dev_count=%zu", dev_count);
+        ps5lm::boot_trace(buf);
+    }
+    for (size_t i = 0; i < dev_count; i++) {
         ggml_backend_dev_t dev = ggml_backend_dev_get(i);
         size_t free = 0, total = 0;
         ggml_backend_dev_memory(dev, &free, &total);
+        {
+            char buf[256];
+            std::snprintf(buf, sizeof(buf), "main: dev[%zu] %s", i, ggml_backend_dev_name(dev));
+            ps5lm::boot_trace(buf);
+        }
         std::printf("ps5lm-app: device %zu %s (%s): %.2f / %.2f GiB free\n", i, ggml_backend_dev_name(dev),
                     ggml_backend_dev_description(dev), free / 1073741824.0, total / 1073741824.0);
         // The PS5 is an APU: ggml calls its GPU integrated.
@@ -917,6 +971,7 @@ int main(int, char **) {
         }
     }
 
+    ps5lm::boot_trace("main: before load_settings");
     models.settings = load_settings(kSettings.c_str());
     g_klog.enable(models.settings.kernel_log);
     const bool sandboxed = kDir != "/data/PS5LM";
@@ -926,8 +981,10 @@ int main(int, char **) {
             models.settings.download_dir = kModels;  // the only place a sandboxed title can write
         }
     }
+    ps5lm::boot_trace("main: before stats.start");
     StatsCollector stats;
     stats.start(kPort);
+    ps5lm::boot_trace("main: before models.scan");
     models.scan(stats);
 
     // Which model: app-args.txt verbatim, else model.txt, which the library
@@ -973,18 +1030,22 @@ int main(int, char **) {
     }
 
     // Input and sound, as ps5-homebrew-ui's own app does.
+    ps5lm::boot_trace("main: before pad.open");
     hui::ps5::Pad pad;
     pad.open();
     hui::InputTracker tracker;
     hui::audio::Mixer mixer;
+    ps5lm::boot_trace("main: before audio_out.start");
     hui::ps5::AudioOut audio_out;
     audio_out.start(mixer);
     hui::audio::SoundBank sounds;
     sounds.load(std::string(kAssets) + "/audio/sfx");
 
+    ps5lm::boot_trace("main: before Dashboard/Market");
     Dashboard dash(fonts);
     Market    market;
     market.start(models.budget_gib);
+    ps5lm::boot_trace("main: entering main loop");
     int  saved_seen = 0;  // downloads finished, as last seen
     dash.set_settings(models.settings);
     if (sandboxed && read_lines(kStorageChoice).empty()) {
