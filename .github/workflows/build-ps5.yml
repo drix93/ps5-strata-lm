@@ -77,6 +77,10 @@ jobs:
             -o "$RUNNER_TEMP/model_plan_test"
           "$RUNNER_TEMP/model_plan_test"
 
+      - name: Record llama.cpp revision
+        id: llama-meta
+        run: echo "llama_sha=$(git -C third_party/llama.cpp rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Restore PS5 toolchain cache
         id: ps5-cache
         uses: actions/cache/restore@v4
@@ -182,6 +186,15 @@ jobs:
             ls -lh probes/ioprobe/ioprobe.elf
           } 2>&1 | tee "$LOG"
 
+      - name: Restore llama.cpp PS5 build cache
+        id: llama-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/app-ps5/llama
+            .deps/ps5-vk-headers
+          key: llama-ps5-v1-${{ runner.os }}-${{ steps.llama-meta.outputs.llama_sha }}-${{ hashFiles('patches/*.patch', 'ps5/app/toolchain.cmake', 'ps5/app/ps5cc', 'ps5/app/ps5cxx') }}
+
       - name: Build and package PS5LM-Plus title
         run: |
           set -euo pipefail
@@ -205,6 +218,25 @@ jobs:
             bash scripts/release-app.sh
             ls -lh build/release/
           } 2>&1 | tee "$LOG"
+
+      - name: Check llama.cpp static build output
+        id: llama-built
+        if: always()
+        run: |
+          if [ -f build/app-ps5/llama/tools/server/libllama-server-impl.a ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save llama.cpp PS5 build cache
+        if: always() && steps.llama-cache.outputs.cache-hit != 'true' && steps.llama-built.outputs.ready == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/app-ps5/llama
+            .deps/ps5-vk-headers
+          key: llama-ps5-v1-${{ runner.os }}-${{ steps.llama-meta.outputs.llama_sha }}-${{ hashFiles('patches/*.patch', 'ps5/app/toolchain.cmake', 'ps5/app/ps5cc', 'ps5/app/ps5cxx') }}
 
       - name: Upload failure logs
         if: failure()

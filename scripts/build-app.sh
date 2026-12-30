@@ -197,8 +197,25 @@ for f in "${radv_link_flags[@]}"; do
 done
 radv_link_flags=("${flags[@]}" --wrap=sceAgcInit)
 mapfile -t libs < <(find "$out/llama" -name '*.a' | sort)
-"$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --eh-frame-hdr "${radv_link_flags[@]}" \
-    --version-script "$vk/tooling/native/app-symbols.map" --exclude-libs=ALL -z nodynamic-undefined-weak \
+# Mesa's radv_entrypoints.c leaves unimplemented entrypoints as weak undefined
+# symbols meant to resolve to NULL. Under LLVM 18 ld.lld (-pie), emit
+# PROVIDE_HIDDEN(sym = 0) so they become SHN_ABS 0 (NULL, not in .dynsym)
+# without overriding any defined symbol or SDK stub import.
+"$sdk/bin/llvm-nm" "$archive" 2>/dev/null | python3 -c '
+import sys
+weak_undef, defined = set(), set()
+for line in sys.stdin:
+    parts = line.split()
+    if len(parts) == 2 and parts[0] == "w":
+        weak_undef.add(parts[1])
+    elif len(parts) >= 3 and parts[1] in ("T", "D", "R", "B", "C", "W", "V", "A", "G", "S"):
+        defined.add(parts[2])
+for s in sorted(weak_undef - defined):
+    print(f"PROVIDE_HIDDEN({s} = 0);")
+' > "$out/radv-weak-null.ld"
+echo "build-app: $(wc -l < "$out/radv-weak-null.ld") weak RADV symbols mapped to PROVIDE_HIDDEN(0)"
+"$sdk/bin/prospero-lld" "${radv_linker_script[@]}" -T "$out/radv-weak-null.ld" --eh-frame-hdr "${radv_link_flags[@]}" \
+    --version-script "$vk/tooling/native/app-symbols.map" --exclude-libs=ALL \
     -e _start -o "$out/llvm-pie.elf" \
     "$obj/app_crt.o" "$obj/app_cpp_runtime.o" "$obj/main.o" "$obj/display.o" "$obj/model_plan.o" "$obj/settings.o" "$obj/fetch.o" "$obj/market.o" "$obj/sha256.o" "$obj/dashboard.o" "$obj/stats.o" \
     --start-group "${libs[@]}" "$obj/libps5lm_kit.a" "$obj/libps5app_compat.a" "$out/gl/libps5lm_gl.a" --end-group \
@@ -209,7 +226,11 @@ mapfile -t libs < <(find "$out/llama" -name '*.a' | sort)
     --stub-dir "$sdk/target/lib" --stub "$out/stubs/libSceAgc.so" \
     --stub "$out/stubs/libSceAgcDriver.so" --module-sdk 0x02000009 \
     --companion-sdk 0x08050001 --file-name eboot.elf || {
-    "$sdk/bin/llvm-readelf" --dyn-syms "$out/llvm-pie.elf" 2>/dev/null | grep -E 'UND|WEAK' | head -n 30 >&2 || true
+    if command -v readelf >/dev/null 2>&1; then
+        readelf --dyn-syms --wide "$out/llvm-pie.elf" 2>/dev/null | grep -E 'UND|WEAK' | head -n 40 >&2 || true
+    else
+        "$sdk/bin/llvm-nm" -D -u "$out/llvm-pie.elf" 2>/dev/null | head -n 40 >&2 || true
+    fi
     exit 2
 }
 
