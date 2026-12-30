@@ -1,0 +1,180 @@
+name: Build PS5LM-Plus (Qwen4 + MTP)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-ps5-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PS5_VULKAN_REV: 7f492b4c6f67a4e8c8c67a4272cfeef22abea9cc
+  PS5_MESA_REV: 1ba9874f478657ccf6da72ce55f0260164cc0bd0
+  PS5_SDK_REV: b83202be73e930050e00de0f1b4d9ec46c0391bf
+  PS5_OPENGL_TAG: v1.0.5
+  PS5_OPENGL_FILE: ps5-opengl-sdk-1.0.5.tar.gz
+
+jobs:
+  build:
+    name: Build PS5 Title & ioprobe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out repository and submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install host build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential git curl wget unzip zip tar rsync pkg-config \
+            cmake ninja-build \
+            clang-18 lld-18 llvm-18 llvm-18-dev libclang-18-dev libclang-cpp18-dev \
+            libclc-18-dev libllvmspirvlib-18-dev spirv-tools glslang-tools \
+            libvulkan-dev spirv-headers libelf-dev zlib1g-dev \
+            bison flex python3 python3-venv python3-pip \
+            imagemagick librsvg2-bin ccache
+
+          for tool in clang clang++ lld llvm-ar llvm-ranlib llvm-config; do
+            if [ -x "/usr/bin/${tool}-18" ]; then
+              sudo ln -sfn "/usr/bin/${tool}-18" "/usr/local/bin/${tool}"
+            fi
+          done
+
+          python3 -m venv "$RUNNER_TEMP/meson-venv"
+          "$RUNNER_TEMP/meson-venv/bin/pip" install --no-cache-dir \
+            meson==1.10.1 Mako==1.3.10 PyYAML==6.0.2 packaging==25.0
+          echo "$RUNNER_TEMP/meson-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install LunarG Vulkan SDK (glslc + Vulkan 1.4 headers)
+        uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: latest
+          cache: true
+
+      - name: Verify host toolchain
+        run: |
+          clang --version | head -n 1
+          glslc --version | head -n 1
+          meson --version
+          ninja --version
+          (command -v magick || command -v convert)
+          echo "VULKAN_SDK=${VULKAN_SDK:-unset}"
+
+      - name: Run host unit tests (model_plan_test)
+        run: |
+          clang++ -std=c++17 -O2 -Wall -Wextra \
+            ps5/app/model_plan.cpp ps5/app/model_plan_test.cpp \
+            -o "$RUNNER_TEMP/model_plan_test"
+          "$RUNNER_TEMP/model_plan_test"
+
+      - name: Restore PS5 toolchain cache
+        id: ps5-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .deps/src/PS5_Vulkan/.deps/native
+            .deps/src/PS5_Vulkan/build/runtime-shim
+            .deps/src/PS5_Vulkan/build/host
+            .deps/src/PS5_Vulkan/runtime
+            .deps/ps5-opengl
+          key: ps5-tc-v1-${{ runner.os }}-${{ env.PS5_VULKAN_REV }}-${{ env.PS5_MESA_REV }}-${{ env.PS5_SDK_REV }}-${{ env.PS5_OPENGL_TAG }}
+
+      - name: Clone PS5_Vulkan stack
+        run: |
+          mkdir -p .deps/src
+          if [ ! -d .deps/src/PS5_Vulkan/.git ]; then
+            mkdir -p .deps/src/PS5_Vulkan
+            git init .deps/src/PS5_Vulkan
+            git -C .deps/src/PS5_Vulkan remote add origin https://github.com/mihawk-99/PS5_Vulkan.git
+            git -C .deps/src/PS5_Vulkan fetch --depth 1 origin "${PS5_VULKAN_REV}"
+            git -C .deps/src/PS5_Vulkan checkout -f --detach FETCH_HEAD
+          fi
+
+          if [ "${{ steps.ps5-cache.outputs.cache-hit }}" != "true" ]; then
+            if [ ! -d .deps/src/PS5_Mesa/.git ]; then
+              git clone --no-checkout https://github.com/mihawk-99/PS5_Mesa.git .deps/src/PS5_Mesa
+              git -C .deps/src/PS5_Mesa fetch --depth 1 origin "${PS5_MESA_REV}"
+              git -C .deps/src/PS5_Mesa checkout --detach "${PS5_MESA_REV}"
+            fi
+            if [ ! -d .deps/src/PS5_PayloadSDK/.git ]; then
+              git clone --no-checkout https://github.com/mihawk-99/PS5_PayloadSDK.git .deps/src/PS5_PayloadSDK
+              git -C .deps/src/PS5_PayloadSDK fetch --depth 1 origin "${PS5_SDK_REV}"
+              git -C .deps/src/PS5_PayloadSDK checkout --detach "${PS5_SDK_REV}"
+            fi
+          fi
+
+      - name: Build PS5 toolchain (SDK, RADV release, libc.prx, ps5-opengl)
+        if: steps.ps5-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p .deps/ps5-opengl
+          curl -fSL -o ".deps/ps5-opengl/${PS5_OPENGL_FILE}" \
+            "https://github.com/BlackBearRevived/ps5-opengl/releases/download/${PS5_OPENGL_TAG}/${PS5_OPENGL_FILE}"
+          curl -fSL -o ".deps/ps5-opengl/${PS5_OPENGL_FILE}.sha256" \
+            "https://github.com/BlackBearRevived/ps5-opengl/releases/download/${PS5_OPENGL_TAG}/${PS5_OPENGL_FILE}.sha256"
+          (cd .deps/ps5-opengl && sha256sum -c "${PS5_OPENGL_FILE}.sha256")
+          tar -xzf ".deps/ps5-opengl/${PS5_OPENGL_FILE}" -C .deps/ps5-opengl
+          rm -f ".deps/ps5-opengl/${PS5_OPENGL_FILE}" ".deps/ps5-opengl/${PS5_OPENGL_FILE}.sha256"
+
+          cd .deps/src/PS5_Vulkan
+          bash tools/setup-native-dependencies.sh
+          bash tools/build-radv.sh release
+          make libc
+          mkdir -p build/host
+          cp -f build/runtime-shim/ps5-native-tool build/host/ps5-native-tool
+          chmod +x build/host/ps5-native-tool
+
+      - name: Restore cached executable bits
+        run: |
+          chmod +x .deps/src/PS5_Vulkan/.deps/native/ps5-payload-sdk/bin/* || true
+          chmod +x .deps/src/PS5_Vulkan/build/host/ps5-native-tool || true
+          chmod +x .deps/src/PS5_Vulkan/build/runtime-shim/ps5-native-tool || true
+
+      - name: Build ioprobe.elf
+        run: |
+          export PS5_PAYLOAD_SDK="$PWD/.deps/src/PS5_Vulkan/.deps/native/ps5-payload-sdk"
+          make -C probes/ioprobe
+          ls -lh probes/ioprobe/ioprobe.elf
+
+      - name: Build and package PS5LM-Plus title
+        run: |
+          set -euo pipefail
+          GL_LIB=$(find .deps/ps5-opengl -name libPS5OpenGL.a | head -n 1)
+          test -n "$GL_LIB"
+          GLSDK="$(cd "$(dirname "$GL_LIB")/.." && pwd)"
+          echo "Using PS5_OPENGL_SDK=$GLSDK"
+          PS5_VULKAN_ROOT="$PWD/.deps/src/PS5_Vulkan" \
+          PS5_OPENGL_SDK="$GLSDK" \
+          bash scripts/build-app.sh
+          bash scripts/release-app.sh
+          ls -lh build/release/
+
+      - name: Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          if-no-files-found: ignore
+          path: |
+            build/app-ps5.configure.log
+            .deps/src/PS5_Vulkan/.deps/work/*.log
+            .deps/src/PS5_Vulkan/.deps/native/zlib/*.log
+
+      - name: Upload PS5 artifacts (title zip + ioprobe.elf)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ps5lm-plus-strata-artifacts
+          path: |
+            build/release/ps5lm-plus-v*.zip
+            build/release/ps5lm-plus-v*.zip.sha256
+            probes/ioprobe/ioprobe.elf

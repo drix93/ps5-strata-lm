@@ -30,6 +30,9 @@ struct ModelInfo {
     uint32_t    n_ctx_train     = 0;
     uint32_t    n_expert        = 0;   // 0: dense
     uint64_t    state_bytes     = 0;   // recurrent state, all layers (f32)
+    bool        has_ple         = false;  // Per-Layer Embedding / Engram table (e.g. Qwen4)
+    bool        has_mtp         = false;  // built-in Multi-Token Prediction draft head
+    uint32_t    split_count     = 1;      // split.count GGUF key (1 for single-file GGUFs)
     std::string mmproj;                // a vision projector beside the model, or empty
     uint64_t    mmproj_bytes    = 0;
     bool        ok              = false;

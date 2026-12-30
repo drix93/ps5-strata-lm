@@ -212,11 +212,18 @@ ModelInfo parse_model_info(Reader r, const std::string & path, uint64_t file_byt
     if (!strs["general.name"].empty()) {
         m.name = strs["general.name"];
     }
+    auto raw_num = [&](const std::string & k, uint64_t def = 0) {
+        auto it = ints.find(k);
+        return it == ints.end() ? def : it->second;
+    };
+    m.split_count = (uint32_t) std::max<uint64_t>(1, raw_num("split.count", 1));
     const std::string a = m.arch + ".";
     auto num = [&](const std::string & k, uint64_t def = 0) {
         auto it = ints.find(a + k);
         return it == ints.end() ? def : it->second;
     };
+    m.has_ple = (m.arch == "qwen4exp") || (num("embedding_length_per_layer_input") > 0);
+    m.has_mtp = num("nextn_predict_layers") > 0;
     // block_count includes the MTP blocks some files carry (Qwen 3.8's
     // UD-Q2_K_XL has 65); they are not part of the main stack.
     m.n_layer         = (uint32_t) (num("block_count") - num("nextn_predict_layers"));
@@ -278,6 +285,8 @@ const std::vector<Preset> & presets() {
         // Before qwen3.8, which it is built on: Prism's sampling from the model card.
         { "bonsai", "Ternary Bonsai 2", "Qwen 3.8 27B in ternary weights; Q2_0 from scripts/pq2-to-q2_0.py",
           { "--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.05" } },
+        { "qwen4", "Qwen 4", "35B-A3B MoE + SSD Engram; lazy-loaded Engram with MTP",
+          { "--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0", "--repeat-penalty", "1.0" } },
         { "qwen3.8", "Qwen 3.8", "27B hybrid Gated DeltaNet; UD-Q2_K_XL holds 64k context on the GPU",
           { "--temp", "0.6", "--top-p", "0.95", "--top-k", "20", "--min-p", "0" } },
         { "qwen3.6", "Qwen 3.6", "MoE 35B-A3B or dense 27B; the MoE decodes fastest",
@@ -321,13 +330,27 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
     if (m.n_ctx_train) {
         ctx_cap = std::min(ctx_cap, m.n_ctx_train);
     }
-    p.weights_gib = (m.file_bytes + m.mmproj_bytes) / kGiB;
+    // Split Qwen4 GGUFs already exclude shard 2 (the 10.73 GiB IQ4_NL Engram)
+    // because find_models() opens only -00001-of-00002. For merged single-file
+    // Qwen4 GGUFs, subtract the standard Engram table because --lazy-mode on
+    // streams it from storage instead of holding it in the 12 GiB pool.
+    constexpr uint64_t kDefaultPleEngramBytes = 11520258240ULL;
+    uint64_t resident_bytes = m.file_bytes;
+    if (m.has_ple && m.split_count <= 1 && resident_bytes > kDefaultPleEngramBytes) {
+        resident_bytes -= kDefaultPleEngramBytes;
+    }
+    p.weights_gib = (resident_bytes + m.mmproj_bytes) / kGiB;
     p.state_gib   = m.state_bytes / kGiB;
     // Compute buffers and the CPU side (the title heap shares the pool), plus
     // one prompt checkpoint of the recurrent state. Calibrated on the console:
     // Qwen3.8-27B UD-Q2_K_XL at 64k with a q4_0 cache ran with 11.38 GiB free.
     // ponytail: 0.25 GiB for the image encoder's buffers is a guess; measure on the console.
     p.reserve_gib = 0.75 + p.state_gib + (m.mmproj.empty() ? 0.0 : 0.25);
+
+    // Built-in MTP adds one attention draft layer sharing the same KV type.
+    const double kv_layer_scale = (m.has_mtp && m.n_kv_layers() > 0)
+        ? (m.n_kv_layers() + 1.0) / m.n_kv_layers()
+        : 1.0;
 
     // The longest context first, and at each length the best cache that fits.
     static const uint32_t ctxs[]  = { 131072, 65536, 32768, 16384, 8192, 4096 };
@@ -344,7 +367,7 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
             if (!kv_force && std::strcmp(t, "f16") == 0 && ctx > 8192) {
                 continue;
             }
-            const double kv    = kv_bytes_per_token(m, t) * ctx / kGiB;
+            const double kv    = kv_bytes_per_token(m, t) * kv_layer_scale * ctx / kGiB;
             const double total = p.weights_gib + kv + p.state_gib + p.reserve_gib;
             if (total <= budget_gib) {
                 p.fits = true;
@@ -371,13 +394,24 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
                   m.mmproj.empty() ? "" : ", images", p.total_gib, budget_gib);
     p.why = why;
 
-    p.args = { "-m", m.path, "-ngl", "999", "-fit", "off", "-lm", "none",
-               "-c", std::to_string(p.ctx), "-fa", "on", "-ctk", p.kv_type, "-ctv", p.kv_type,
-               "-b", "256", "-ub", "64", "-np", "1",
-               // One prompt checkpoint and no RAM cache: llama-server's defaults
-               // (32 checkpoints, 8 GiB) are for a PC, and the CPU shares this pool.
-               "-ctxcp", "1", "-cram", "0",
-               "--host", "0.0.0.0", "--port", "8081" };
+    p.args = { "-m", m.path, "-ngl", "999", "-fit", "off" };
+    if (m.has_ple) {
+        p.args.insert(p.args.end(), { "-lm", "mmap", "--lazy-mode", "on" });
+    } else {
+        p.args.insert(p.args.end(), { "-lm", "none" });
+    }
+    p.args.insert(p.args.end(), {
+        "-c", std::to_string(p.ctx), "-fa", "on", "-ctk", p.kv_type, "-ctv", p.kv_type,
+        "-b", "256", "-ub", "64", "-np", "1",
+        // One prompt checkpoint and no RAM cache: llama-server's defaults
+        // (32 checkpoints, 8 GiB) are for a PC, and the CPU shares this pool.
+        "-ctxcp", "1", "-cram", "0",
+        "--host", "0.0.0.0", "--port", "8081" });
+    if (m.has_mtp) {
+        p.args.insert(p.args.end(), {
+            "--spec-type", "draft-mtp", "--spec-draft-n-max", "3",
+            "-ctkd", p.kv_type, "-ctvd", p.kv_type });
+    }
     if (!m.mmproj.empty()) {
         p.args.insert(p.args.end(), { "--mmproj", m.mmproj });
     }

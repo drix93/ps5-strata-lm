@@ -17,10 +17,11 @@ sdk="$vk/.deps/native/ps5-payload-sdk"
 radv="$vk/.deps/native/radv-release"
 archive="$radv/lib/libvulkan_radeon.ps5.a"
 tool="$vk/build/host/ps5-native-tool"
+[ -e "$tool" ] || tool="$vk/build/runtime-shim/ps5-native-tool"
 llama="$root/third_party/llama.cpp"
 out="$root/build/app-ps5"
 headers="$root/.deps/ps5-vk-headers"
-glsdk=${PS5_OPENGL_SDK:-$root/.deps/ps5-opengl/ps5-opengl-sdk-1.0.0/sdk}
+glsdk=${PS5_OPENGL_SDK:-$root/.deps/ps5-opengl/ps5-opengl-sdk-1.0.5/sdk}
 sce_sys="$root/ps5/app/sce_sys"
 param="$sce_sys/param.json"
 
@@ -41,11 +42,17 @@ printf '#!/bin/sh\n[ "$1" = --print-resource-dir ] && { echo "%s"; exit 0; }\nex
     "$shim/resource" > "$shim/clang"
 chmod +x "$shim/clang"
 
-# The Vulkan and SPIR-V headers, copied out of the host's /usr/include so the
-# cross build never sees the host's libc headers next to them.
+# The Vulkan and SPIR-V headers, copied out of VULKAN_SDK (or the host's
+# /usr/include) so the cross build never sees the host's libc headers next to them.
 if [ ! -f "$headers/include/vulkan/vulkan.hpp" ]; then
+    src_inc="/usr/include"
+    if [ -n "${VULKAN_SDK:-}" ] && [ -f "$VULKAN_SDK/include/vulkan/vulkan.hpp" ]; then
+        src_inc="$VULKAN_SDK/include"
+    fi
     mkdir -p "$headers/include" "$headers/cmake"
-    cp -r /usr/include/vulkan /usr/include/vk_video /usr/include/spirv "$headers/include/"
+    cp -r "$src_inc/vulkan" "$headers/include/"
+    [ -d "$src_inc/vk_video" ] && cp -r "$src_inc/vk_video" "$headers/include/"
+    cp -r "$src_inc/spirv" "$headers/include/"
     cat > "$headers/cmake/SPIRV-HeadersConfig.cmake" <<EOF
 add_library(SPIRV-Headers::SPIRV-Headers INTERFACE IMPORTED)
 set_target_properties(SPIRV-Headers::SPIRV-Headers PROPERTIES
@@ -83,7 +90,7 @@ obj="$out/obj"
 mkdir -p "$obj" "$out/stubs"
 cxx() { "$root/ps5/app/ps5cxx" -std=c++17 -O2 -ffunction-sections -fdata-sections "$@"; }
 cxx -std=c++20 -fexceptions -fcxx-exceptions -frtti -I "$headers/include" -I "$llama/ggml/include" -I "$root/third_party/ps5-homebrew-ui/src" \
-    -I "${PS5_OPENGL_SDK:-$root/.deps/ps5-opengl/ps5-opengl-sdk-1.0.0/sdk}/include" -DGL_GLEXT_PROTOTYPES=1 \
+    -I "$glsdk/include" -DGL_GLEXT_PROTOTYPES=1 \
     -c "$root/ps5/app/main.cpp" -o "$obj/main.o"
 cxx -fexceptions -fcxx-exceptions -c "$root/ps5/app/model_plan.cpp" -o "$obj/model_plan.o"
 cxx -std=c++20 -fexceptions -fcxx-exceptions -I "$llama/vendor" -c "$root/ps5/app/settings.cpp" -o "$obj/settings.o"
@@ -109,12 +116,21 @@ if [ ! -f "$gl" ] || [ "$glsdk/lib/libPS5OpenGL.a" -nt "$gl" ]; then
     for l in $(sed -n '/GROUP (/,/)/p' "$glsdk/lib/libPS5OpenGL.a" | grep -oE 'lib[a-z0-9_.]+\.a'); do
         gllibs+=("$glsdk/lib/$l")
     done
-    "$sdk/bin/llvm-nm" --defined-only -g "$glsdk/lib/libps5_opengl_core33.a" "$glsdk/lib/libglapi_bridge.a" \
-        "$glsdk/lib/libglapi.a" 2>/dev/null | awk 'NF>=3 && $2 ~ /[TW]/ {print $3}' |
+    gl_api_libs=()
+    for l in "$glsdk/lib"/libps5_opengl*.a "$glsdk/lib"/libglapi*.a; do
+        [ -f "$l" ] && gl_api_libs+=("$l")
+    done
+    [ "${#gl_api_libs[@]}" -gt 0 ] || { echo "build-app: no ps5-opengl/glapi archives in $glsdk/lib" >&2; exit 2; }
+    "$sdk/bin/llvm-nm" --defined-only -g "${gl_api_libs[@]}" 2>/dev/null | awk 'NF>=3 && $2 ~ /[TW]/ {print $3}' |
         grep -E '^(gl|egl)[A-Z]|^ps5_opengl' | sort -u > "$out/gl/api.txt"
+    [ -s "$out/gl/api.txt" ] || { echo "build-app: empty GL/EGL API export list" >&2; exit 2; }
     us=()
     while read -r name; do us+=(-u "$name"); done < "$out/gl/api.txt"
-    "$sdk/bin/ld.lld" -r "${us[@]}" -u ps5_agc_gate2_run --start-group "${gllibs[@]}" --end-group \
+    gate_flag=()
+    if "$sdk/bin/llvm-nm" --defined-only -g "${gllibs[@]}" 2>/dev/null | awk '{print $3}' | grep -qx 'ps5_agc_gate2_run'; then
+        gate_flag=(-u ps5_agc_gate2_run)
+    fi
+    "$sdk/bin/ld.lld" -r "${us[@]}" "${gate_flag[@]}" --start-group "${gllibs[@]}" --end-group \
         -o "$out/gl/gl_all.o"
     "$sdk/bin/llvm-objcopy" --keep-global-symbols="$out/gl/api.txt" "$out/gl/gl_all.o" "$gl"
     rm -f "$out/gl/gl_all.o" "$out/gl/libps5lm_gl.a"
@@ -199,7 +215,9 @@ cp "$param" "$app/sce_sys/param.json"
 # ps5/app/sce_sys/source by PS5_Vulkan's asset tools, and only when it changes.
 if [ ! -f "$sce_sys/pic0.dds" ] || [ "$sce_sys/source/background.svg" -nt "$sce_sys/pic0.dds" ]; then
     mkdir -p "$out/assets"
-    magick "$sce_sys/source/background.svg" "$out/assets/background.png"
+    MAGICK_BIN=$(command -v magick || command -v convert || true)
+    [ -n "$MAGICK_BIN" ] || { echo "build-app: missing magick/convert (ImageMagick)" >&2; exit 2; }
+    "$MAGICK_BIN" "$sce_sys/source/background.svg" "$out/assets/background.png"
     (cd "$vk" && bash tools/setup-asset-dependencies.sh > /dev/null &&
         bash tools/prepare-assets.sh --icon "$sce_sys/icon0.png" --background "$out/assets/background.png" \
             --output-directory "$out/assets" > /dev/null)

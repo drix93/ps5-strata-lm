@@ -5,6 +5,18 @@ Versions follow [semver](https://semver.org). The app's version is set in
 `v<version>` and ships `ps5lm-plus-v<version>.zip` (see `scripts/release-app.sh`).
 v0.1.x are the original PS5LM payload releases by Mert Cobanov.
 
+## [0.9.0]
+
+### Changed
+- Upgraded `third_party/llama.cpp` to `7258196bf` (b13023) with all 5 PS5 patches rebased.
+- Migrated `ps5-homebrew-ui` submodule and `ps5-opengl` SDK references to `BlackBearRevived`.
+- Updated `model_plan` for Qwen4 (`qwen4exp`), lazy SSD Engram streaming (`-lm mmap --lazy-mode on`),
+  and built-in MTP speculative decoding (`--spec-type draft-mtp`) on models carrying `nextn_predict_layers`.
+
+### Added
+- Cached Ubuntu 24.04 GitHub Actions workflow (`.github/workflows/build-ps5.yml`) building both
+  `ps5lm-plus-v0.9.0.zip` and `ioprobe.elf`.
+
 ## [Unreleased]
 
 ### Changed
