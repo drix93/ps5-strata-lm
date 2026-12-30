@@ -52,7 +52,11 @@ if [ ! -f "$headers/include/vulkan/vulkan.hpp" ]; then
     mkdir -p "$headers/include" "$headers/cmake"
     cp -r "$src_inc/vulkan" "$headers/include/"
     [ -d "$src_inc/vk_video" ] && cp -r "$src_inc/vk_video" "$headers/include/"
-    cp -r "$src_inc/spirv" "$headers/include/"
+    if [ -d "$src_inc/spirv" ]; then
+        cp -r "$src_inc/spirv" "$headers/include/"
+    else
+        cp -r /usr/include/spirv "$headers/include/"
+    fi
     cat > "$headers/cmake/SPIRV-HeadersConfig.cmake" <<EOF
 add_library(SPIRV-Headers::SPIRV-Headers INTERFACE IMPORTED)
 set_target_properties(SPIRV-Headers::SPIRV-Headers PROPERTIES

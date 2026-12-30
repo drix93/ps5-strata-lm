@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-ps5-${{ github.ref }}
@@ -38,12 +38,13 @@ jobs:
             build-essential git curl wget unzip zip tar rsync pkg-config \
             cmake ninja-build \
             clang-18 lld-18 llvm-18 llvm-18-dev libclang-18-dev libclang-cpp18-dev \
-            libclc-18-dev libllvmspirvlib-18-dev spirv-tools glslang-tools \
+            libclang-rt-18-dev libclc-18 libclc-18-dev libllvmspirvlib-18-dev llvm-spirv-18 \
+            spirv-tools glslang-tools libzstd-dev libxml2-dev libdrm-dev \
             libvulkan-dev spirv-headers libelf-dev zlib1g-dev \
             bison flex python3 python3-venv python3-pip \
             imagemagick librsvg2-bin ccache
 
-          for tool in clang clang++ lld llvm-ar llvm-ranlib llvm-config; do
+          for tool in clang clang++ lld llvm-ar llvm-ranlib llvm-config llvm-nm llvm-objcopy; do
             if [ -x "/usr/bin/${tool}-18" ]; then
               sudo ln -sfn "/usr/bin/${tool}-18" "/usr/local/bin/${tool}"
             fi
@@ -78,7 +79,7 @@ jobs:
 
       - name: Restore PS5 toolchain cache
         id: ps5-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             .deps/src/PS5_Vulkan/.deps/native
@@ -113,25 +114,49 @@ jobs:
           fi
 
       - name: Build PS5 toolchain (SDK, RADV release, libc.prx, ps5-opengl)
+        id: build-toolchain
         if: steps.ps5-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          mkdir -p .deps/ps5-opengl
-          curl -fSL -o ".deps/ps5-opengl/${PS5_OPENGL_FILE}" \
-            "https://github.com/BlackBearRevived/ps5-opengl/releases/download/${PS5_OPENGL_TAG}/${PS5_OPENGL_FILE}"
-          curl -fSL -o ".deps/ps5-opengl/${PS5_OPENGL_FILE}.sha256" \
-            "https://github.com/BlackBearRevived/ps5-opengl/releases/download/${PS5_OPENGL_TAG}/${PS5_OPENGL_FILE}.sha256"
-          (cd .deps/ps5-opengl && sha256sum -c "${PS5_OPENGL_FILE}.sha256")
-          tar -xzf ".deps/ps5-opengl/${PS5_OPENGL_FILE}" -C .deps/ps5-opengl
-          rm -f ".deps/ps5-opengl/${PS5_OPENGL_FILE}" ".deps/ps5-opengl/${PS5_OPENGL_FILE}.sha256"
+          LOG="$RUNNER_TEMP/build-toolchain.log"
+          emit_err() {
+            rc=$?
+            if [ "$rc" -ne 0 ] && [ -f "$LOG" ]; then
+              msg=$(tail -n 30 "$LOG" | python3 -c 'import sys; s=sys.stdin.read().replace("%","%25").replace("\r","").replace("\n","%0A"); print(s, end="")')
+              echo "::error title=Build PS5 toolchain failed::${msg}"
+            fi
+          }
+          trap emit_err EXIT
+          {
+            mkdir -p .deps/ps5-opengl
+            curl -fSL -o ".deps/ps5-opengl/${PS5_OPENGL_FILE}" \
+              "https://github.com/BlackBearRevived/ps5-opengl/releases/download/${PS5_OPENGL_TAG}/${PS5_OPENGL_FILE}"
+            curl -fSL -o ".deps/ps5-opengl/${PS5_OPENGL_FILE}.sha256" \
+              "https://github.com/BlackBearRevived/ps5-opengl/releases/download/${PS5_OPENGL_TAG}/${PS5_OPENGL_FILE}.sha256"
+            (cd .deps/ps5-opengl && sha256sum -c "${PS5_OPENGL_FILE}.sha256")
+            tar -xzf ".deps/ps5-opengl/${PS5_OPENGL_FILE}" -C .deps/ps5-opengl
+            rm -f ".deps/ps5-opengl/${PS5_OPENGL_FILE}" ".deps/ps5-opengl/${PS5_OPENGL_FILE}.sha256"
 
-          cd .deps/src/PS5_Vulkan
-          bash tools/setup-native-dependencies.sh
-          bash tools/build-radv.sh release
-          make libc
-          mkdir -p build/host
-          cp -f build/runtime-shim/ps5-native-tool build/host/ps5-native-tool
-          chmod +x build/host/ps5-native-tool
+            cd .deps/src/PS5_Vulkan
+            bash tools/setup-native-dependencies.sh
+            bash tools/build-radv.sh release
+            make libc
+            mkdir -p build/host
+            cp -f build/runtime-shim/ps5-native-tool build/host/ps5-native-tool
+            chmod +x build/host/ps5-native-tool
+          } 2>&1 | tee "$LOG"
+
+      - name: Save PS5 toolchain cache
+        if: steps.ps5-cache.outputs.cache-hit != 'true' && steps.build-toolchain.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .deps/src/PS5_Vulkan/.deps/native
+            .deps/src/PS5_Vulkan/build/runtime-shim
+            .deps/src/PS5_Vulkan/build/host
+            .deps/src/PS5_Vulkan/runtime
+            .deps/ps5-opengl
+          key: ps5-tc-v1-${{ runner.os }}-${{ env.PS5_VULKAN_REV }}-${{ env.PS5_MESA_REV }}-${{ env.PS5_SDK_REV }}-${{ env.PS5_OPENGL_TAG }}
 
       - name: Restore cached executable bits
         run: |
@@ -141,22 +166,45 @@ jobs:
 
       - name: Build ioprobe.elf
         run: |
-          export PS5_PAYLOAD_SDK="$PWD/.deps/src/PS5_Vulkan/.deps/native/ps5-payload-sdk"
-          make -C probes/ioprobe
-          ls -lh probes/ioprobe/ioprobe.elf
+          set -euo pipefail
+          LOG="$RUNNER_TEMP/build-ioprobe.log"
+          emit_err() {
+            rc=$?
+            if [ "$rc" -ne 0 ] && [ -f "$LOG" ]; then
+              msg=$(tail -n 30 "$LOG" | python3 -c 'import sys; s=sys.stdin.read().replace("%","%25").replace("\r","").replace("\n","%0A"); print(s, end="")')
+              echo "::error title=Build ioprobe.elf failed::${msg}"
+            fi
+          }
+          trap emit_err EXIT
+          {
+            export PS5_PAYLOAD_SDK="$PWD/.deps/src/PS5_Vulkan/.deps/native/ps5-payload-sdk"
+            make -C probes/ioprobe
+            ls -lh probes/ioprobe/ioprobe.elf
+          } 2>&1 | tee "$LOG"
 
       - name: Build and package PS5LM-Plus title
         run: |
           set -euo pipefail
-          GL_LIB=$(find .deps/ps5-opengl -name libPS5OpenGL.a | head -n 1)
-          test -n "$GL_LIB"
-          GLSDK="$(cd "$(dirname "$GL_LIB")/.." && pwd)"
-          echo "Using PS5_OPENGL_SDK=$GLSDK"
-          PS5_VULKAN_ROOT="$PWD/.deps/src/PS5_Vulkan" \
-          PS5_OPENGL_SDK="$GLSDK" \
-          bash scripts/build-app.sh
-          bash scripts/release-app.sh
-          ls -lh build/release/
+          LOG="$RUNNER_TEMP/build-app.log"
+          emit_err() {
+            rc=$?
+            if [ "$rc" -ne 0 ] && [ -f "$LOG" ]; then
+              msg=$(tail -n 30 "$LOG" | python3 -c 'import sys; s=sys.stdin.read().replace("%","%25").replace("\r","").replace("\n","%0A"); print(s, end="")')
+              echo "::error title=Build and package PS5LM-Plus title failed::${msg}"
+            fi
+          }
+          trap emit_err EXIT
+          {
+            GL_LIB=$(find .deps/ps5-opengl -name libPS5OpenGL.a | head -n 1)
+            test -n "$GL_LIB"
+            GLSDK="$(cd "$(dirname "$GL_LIB")/.." && pwd)"
+            echo "Using PS5_OPENGL_SDK=$GLSDK"
+            PS5_VULKAN_ROOT="$PWD/.deps/src/PS5_Vulkan" \
+            PS5_OPENGL_SDK="$GLSDK" \
+            bash scripts/build-app.sh
+            bash scripts/release-app.sh
+            ls -lh build/release/
+          } 2>&1 | tee "$LOG"
 
       - name: Upload failure logs
         if: failure()
@@ -178,3 +226,21 @@ jobs:
             build/release/ps5lm-plus-v*.zip
             build/release/ps5lm-plus-v*.zip.sha256
             probes/ioprobe/ioprobe.elf
+
+      - name: Publish rolling CI pre-release (v0.9.0-ci)
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh release view v0.9.0-ci >/dev/null 2>&1; then
+            gh release delete v0.9.0-ci --cleanup-tag --yes
+          fi
+          gh release create v0.9.0-ci \
+            build/release/ps5lm-plus-v*.zip \
+            build/release/ps5lm-plus-v*.zip.sha256 \
+            probes/ioprobe/ioprobe.elf \
+            --prerelease \
+            --target "${GITHUB_SHA}" \
+            --title "PS5LM-Plus v0.9.0 (CI)" \
+            --notes "Automated CI build from commit ${GITHUB_SHA}."
