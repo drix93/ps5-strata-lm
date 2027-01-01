@@ -27,6 +27,16 @@ struct Drive {
 
 enum class ServerState : uint8_t { loading, ready, generating, failed, no_model };
 
+struct ModelCtxPlan {
+    uint32_t    ctx           = 0;
+    std::string kv_type;
+    bool        strata_moe    = false;
+    double      moe_cache_gib = 0;
+    double      moe_cache_pct = 0;
+    bool        use_mtp       = false;
+    std::string why;
+};
+
 struct ModelRow {
     std::string file;   // path
     std::string label;  // file name without .gguf
@@ -37,6 +47,7 @@ struct ModelRow {
     bool        fits     = false;
     bool        current  = false;
     std::string drive;  // the Drive's name it is on; every drive loads alike
+    std::vector<ModelCtxPlan> ctx_plans;  // distinct fitting context tiers (4k..128k)
 };
 
 struct Live {

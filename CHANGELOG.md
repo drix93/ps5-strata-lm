@@ -5,6 +5,27 @@ Versions follow [semver](https://semver.org). The app's version is set in
 `v<version>` and ships `ps5lm-strata-v<version>.zip` (see `scripts/release-app.sh`).
 v0.1.x are the original PS5LM payload releases by Mert Cobanov.
 
+## [0.10.10]
+
+### Added
+- **In-App Model Benchmark (`bench.{hpp,cpp}`, `bench_test.cpp`, `model_plan.{hpp,cpp}`,
+  `stats.hpp`, `main.cpp`, `dashboard.{hpp,cpp}`, `web_dashboard.{hpp,cpp}`,
+  `web_dashboard_html.hpp`)**: benchmark any installed model on internal, M.2, or USB storage
+  directly from the PS5 TV UI (**Model Library > `Square`** or **Settings > Model > Model
+  benchmark**) or the Remote Pulse Web Dashboard (**Benchmarks** tab + **Models** row button).
+- **Per-context-size sweep (`plan_model_contexts`)**: automatically computes all distinct
+  fitting context tiers (`4k`, `8k`, `16k`, `32k`, `64k`, `128k`) respecting `n_ctx_train` and
+  preset caps, and runs 1 deterministic loopback SSE `/completion` probe per tier (16-token
+  warmup + varied engineering prompt scaled to tier + 128-token timed decode, `temperature: 0`,
+  `seed: 42`, `cache_prompt: false`, `ignore_eos: true`), or a zero-restart **Quick** /
+  single-context run.
+- **Crash-safe persistence & telemetry**: persists multi-tier jobs across `LoadExec` restarts
+  in `/data/PS5LM/bench-job.json` (never mutates `settings.json`, recovers cleanly on OOM or
+  crash), saves every completed result immediately to `/data/PS5LM/benchmarks.json` and mirrors
+  a readable summary table to `/data/ps5-drive/benchmarks.txt`, capturing prefill/decode tok/s,
+  TTFT, MTP acceptance %, Strata MoE hit-rate delta, average/peak SoC watts, `J/tok`, peak
+  SoC/CPU °C, and fan %.
+
 ## [0.10.9]
 
 ### Added

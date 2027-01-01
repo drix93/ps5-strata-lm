@@ -170,7 +170,7 @@ constexpr int          kMarketRows = 9;
 
 // ---- Settings: categories of rows, after the kit's "Control Room" ---------------
 
-enum class Setting : int { auto_load, default_model, ctx_cap, kv_type, sounds, tools, scratch_limit, clear_scratch, download_dir,
+enum class Setting : int { auto_load, default_model, ctx_cap, kv_type, benchmark, sounds, tools, scratch_limit, clear_scratch, download_dir,
                            debug_report, kernel_log, io_probe, sleep_screen, auto_sleep_screen, headless,
                            api_port, web_port, apply_ports,
                            check_update, install_update };
@@ -195,8 +195,9 @@ constexpr SettingCategory kCategories[] = {
       2 },
     { "Model", "How the planner sizes a model. Applies the next time a model loads.",
       { { Setting::ctx_cap, "Longest context", "The planner picks the longest context up to this that fits." },
-        { Setting::kv_type, "KV cache", "Auto picks the best that fits; a fixed type trades context for quality." } },
-      2 },
+        { Setting::kv_type, "KV cache", "Auto picks the best that fits; a fixed type trades context for quality." },
+        { Setting::benchmark, "Model benchmark", "Benchmark any installed model across its fitting context sizes (4k-128k)." } },
+      3 },
     { "Chat", "The browser chat's tools, and the folder they work in.",
       { { Setting::tools, "File tools", "The model may read, write and search files in /data/PS5LM/scratch. Applies at the next load." },
         { Setting::scratch_limit, "Warn above", "A notification when the scratch folder grows past this." },
@@ -264,11 +265,13 @@ void Dashboard::update(const hui::InputFrame & raw, float dt, ui::Feedback & fee
     page_age_ += dt;
 
     // L1/R1 change the page, unless an overlay has the focus.
-    const bool overlay = library_open_ || details_open_ || ip_open_;
+    const bool overlay = library_open_ || details_open_ || ip_open_ || bench_open_;
     const bool modal = debug_confirm_ || klog_confirm_ || headless_confirm_ || update_confirm_ || market_confirm_ || market_space_;
     const int  step = input.is_pressed(Action::page_next) ? 1 : input.is_pressed(Action::page_prev) ? -1 : 0;
     if (storage_open_) {
         update_storage(input, feedback);
+    } else if (bench_open_) {
+        update_bench(input, feedback);
     } else if (ip_open_) {
         if (input.is_pressed(Action::touch) || input.is_pressed(Action::back) || input.is_pressed(Action::confirm)) {
             ip_open_ = false;
@@ -328,6 +331,8 @@ void Dashboard::update(const hui::InputFrame & raw, float dt, ui::Feedback & fee
     details_.update(dt, 13.0f);
     ip_panel_.target = ip_open_ ? 1.0f : 0.0f;
     ip_panel_.update(dt, 13.0f);
+    bench_panel_.target = bench_open_ ? 1.0f : 0.0f;
+    bench_panel_.update(dt, 13.0f);
     cursor_y_.target = (float) slot(library_cursor_);
     cursor_y_.update(dt, 20.0f);
     const Rect target = in_rows_ ? setting_rect(setting_row_) : rail_rect(setting_category_);
@@ -372,6 +377,17 @@ void Dashboard::update_dashboard(const hui::InputFrame & input, ui::Feedback & f
                 request_ = { Request::load, m.file };
                 library_open_ = false;
                 feedback.play(hui::audio::Cue::complete);
+            } else {
+                feedback.play(hui::audio::Cue::error);
+                refusal_.trigger();
+            }
+        }
+        if (input.is_pressed(Action::west) && rows > 0) {
+            const ModelRow & m = live_.models[(size_t) library_cursor_];
+            if (m.fits) {
+                library_open_ = false;
+                open_bench(m.file);
+                feedback.play(hui::audio::Cue::open);
             } else {
                 feedback.play(hui::audio::Cue::error);
                 refusal_.trigger();
@@ -626,6 +642,7 @@ bool step_setting(Settings & s, Setting id, int dir, const std::vector<ModelRow>
         case Setting::apply_ports: return false;
         case Setting::check_update: return false;
         case Setting::install_update: return false;
+        case Setting::benchmark: return false;
         case Setting::api_port: return step_port_preset(s.api_port, s.web_port, kApiPortPresets, dir);
         case Setting::web_port: return step_port_preset(s.web_port, s.api_port, kWebPortPresets, dir);
         case Setting::download_dir: {
@@ -706,8 +723,11 @@ void Dashboard::update_settings(const hui::InputFrame & input, ui::Feedback & fe
     const Setting id = c.rows[setting_row_].id;
     if (id == Setting::clear_scratch || id == Setting::debug_report || id == Setting::io_probe ||
         id == Setting::sleep_screen || id == Setting::apply_ports || id == Setting::check_update ||
-        id == Setting::install_update) {
-        if (input.is_pressed(Action::confirm) && id == Setting::debug_report && !settings_.debug_report_seen) {
+        id == Setting::install_update || id == Setting::benchmark) {
+        if (input.is_pressed(Action::confirm) && id == Setting::benchmark) {
+            open_bench("");
+            feedback.play(hui::audio::Cue::open);
+        } else if (input.is_pressed(Action::confirm) && id == Setting::debug_report && !settings_.debug_report_seen) {
             debug_confirm_ = true;  // what a report holds, once, before the first
             feedback.play(hui::audio::Cue::modal_open);
         } else if (input.is_pressed(Action::confirm) && id == Setting::apply_ports) {
@@ -1139,6 +1159,10 @@ void Dashboard::draw_content(gfx::DrawList & list, int tile, const Rect & r, flo
                 ui::text(list, f.regular, size_text_, r.x + kPad, r.y + 250, 20, kInk.with_alpha(kFaint));
             } else if (!serving) {
                 std::snprintf(text, sizeof(text), "%s", "Not serving");
+            } else if (bench_.running) {
+                std::snprintf(text, sizeof(text), "Benchmark %d/%d  \xC2\xB7  %uk  \xC2\xB7  %s",
+                              bench_.tier_index + 1, std::max(1, bench_.tier_count),
+                              bench_.current_ctx / 1024, bench_.phase.c_str());
             } else if (L.state == ServerState::generating) {
                 std::snprintf(text, sizeof(text), "Generating now");
             } else if (n == 0) {
@@ -1496,6 +1520,368 @@ void Dashboard::open_library() {
         }
     }
     cursor_y_.snap((float) slot(library_cursor_));
+}
+
+void Dashboard::open_bench(const std::string & model_path) {
+    bench_open_ = true;
+    bench_row_ = 0;
+    bench_scope_idx_ = 0;
+    bench_scroll_ = 0;
+    bench_clear_confirm_ = false;
+    bench_prefill_model_ = model_path;
+
+    std::vector<int> fit_indices;
+    for (int i = 0; i < static_cast<int>(live_.models.size()); ++i) {
+        if (live_.models[static_cast<size_t>(i)].fits) {
+            fit_indices.push_back(i);
+        }
+    }
+    if (!fit_indices.empty()) {
+        bench_model_idx_ = 0;
+        if (!model_path.empty()) {
+            for (int k = 0; k < static_cast<int>(fit_indices.size()); ++k) {
+                if (live_.models[static_cast<size_t>(fit_indices[static_cast<size_t>(k)])].file == model_path) {
+                    bench_model_idx_ = k;
+                    break;
+                }
+            }
+        } else {
+            for (int k = 0; k < static_cast<int>(fit_indices.size()); ++k) {
+                if (live_.models[static_cast<size_t>(fit_indices[static_cast<size_t>(k)])].current) {
+                    bench_model_idx_ = k;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+void Dashboard::update_bench(const hui::InputFrame & input, ui::Feedback & feedback) {
+    std::vector<const ModelRow *> fit_models;
+    for (const auto & m : live_.models) {
+        if (m.fits) {
+            fit_models.push_back(&m);
+        }
+    }
+    const int n_models = static_cast<int>(fit_models.size());
+    if (bench_model_idx_ >= n_models) {
+        bench_model_idx_ = std::max(0, n_models - 1);
+    }
+
+    if (input.is_pressed(Action::back)) {
+        bench_open_ = false;
+        bench_clear_confirm_ = false;
+        feedback.play(hui::audio::Cue::back);
+        return;
+    }
+
+    const int max_scroll = std::max(0, static_cast<int>(bench_.results.size()) - 6);
+    if (input.is_pressed(Action::jump_next)) {
+        bench_scroll_ = std::min(max_scroll, bench_scroll_ + 3);
+        feedback.play(hui::audio::Cue::focus, 1.0f, 0.0f, 0.4f);
+        return;
+    }
+    if (input.is_pressed(Action::jump_prev)) {
+        bench_scroll_ = std::max(0, bench_scroll_ - 3);
+        feedback.play(hui::audio::Cue::focus, 1.0f, 0.0f, 0.4f);
+        return;
+    }
+
+    if (bench_.running) {
+        if (input.is_pressed(Action::west)) {
+            request_.kind = Request::bench_cancel;
+            feedback.play(hui::audio::Cue::back);
+        }
+        return;
+    }
+
+    // Idle controls: Model, Context scope, Start benchmark.
+    if (input.is_pressed(Action::north) && !bench_.results.empty()) {
+        if (bench_clear_confirm_) {
+            request_.kind = Request::bench_clear;
+            bench_clear_confirm_ = false;
+            bench_scroll_ = 0;
+            feedback.play(hui::audio::Cue::back);
+        } else {
+            bench_clear_confirm_ = true;
+            feedback.play(hui::audio::Cue::modal_open);
+        }
+        return;
+    }
+
+    if (input.nav == Direction::up || input.nav == Direction::down) {
+        const int next = bench_row_ + (input.nav == Direction::down ? 1 : -1);
+        if (next >= 0 && next <= 2) {
+            bench_row_ = next;
+            bench_clear_confirm_ = false;
+            feedback.play(hui::audio::Cue::focus, 1.0f + 0.04f * static_cast<float>(next));
+        } else if (!input.nav_repeat) {
+            feedback.play(hui::audio::Cue::error, 1.0f, 0.0f, 0.6f);
+        }
+        return;
+    }
+
+    const ModelRow * sel = (n_models > 0 && bench_model_idx_ < n_models) ? fit_models[static_cast<size_t>(bench_model_idx_)] : nullptr;
+    const int n_scopes = sel ? (2 + static_cast<int>(sel->ctx_plans.size())) : 2;
+    if (bench_scope_idx_ >= n_scopes) {
+        bench_scope_idx_ = 0;
+    }
+
+    if (input.nav == Direction::left || input.nav == Direction::right) {
+        const int dir = (input.nav == Direction::right) ? 1 : -1;
+        if (bench_row_ == 0 && n_models > 0) {
+            const int next = bench_model_idx_ + dir;
+            if (next >= 0 && next < n_models) {
+                bench_model_idx_ = next;
+                bench_scope_idx_ = 0;
+                bench_clear_confirm_ = false;
+                feedback.play(hui::audio::Cue::slider, 1.0f + 0.04f * static_cast<float>(dir));
+            } else if (!input.nav_repeat) {
+                feedback.play(hui::audio::Cue::error, 1.0f, 0.0f, 0.6f);
+            }
+        } else if (bench_row_ == 1 && n_scopes > 0) {
+            const int next = bench_scope_idx_ + dir;
+            if (next >= 0 && next < n_scopes) {
+                bench_scope_idx_ = next;
+                bench_clear_confirm_ = false;
+                feedback.play(hui::audio::Cue::slider, 1.0f + 0.04f * static_cast<float>(dir));
+            } else if (!input.nav_repeat) {
+                feedback.play(hui::audio::Cue::error, 1.0f, 0.0f, 0.6f);
+            }
+        }
+        return;
+    }
+
+    if (input.is_pressed(Action::confirm) && sel) {
+        if (bench_row_ == 2) {
+            std::string scope = "all";
+            if (bench_scope_idx_ == 1) {
+                scope = "quick";
+            } else if (bench_scope_idx_ >= 2 && (bench_scope_idx_ - 2) < static_cast<int>(sel->ctx_plans.size())) {
+                scope = std::to_string(sel->ctx_plans[static_cast<size_t>(bench_scope_idx_ - 2)].ctx);
+            }
+            request_.kind  = Request::bench_start;
+            request_.path  = sel->file;
+            request_.extra = scope;
+            bench_clear_confirm_ = false;
+            feedback.play(hui::audio::Cue::complete);
+        } else if (bench_row_ < 2) {
+            bench_row_ = std::min(2, bench_row_ + 1);
+            feedback.play(hui::audio::Cue::select);
+        }
+    }
+}
+
+void Dashboard::draw_bench(gfx::DrawList & list, std::uint32_t glass) const {
+    const float t = bench_panel_.value;
+    if (t <= 0.01f) {
+        return;
+    }
+    const ui::Fonts & f = fonts_;
+    list.rounded_rect({ 0, 0, 1920, 1080 }, 0, kBlack.with_alpha(0.55f * t));
+    Rect panel{ 250.0f, 120.0f + 30.0f * (1.0f - t), 1420.0f, 840.0f };
+    list.push_opacity(t);
+    list.shadow({ panel.x, panel.y + 20, panel.w, panel.h }, 36, 50, kBlack.with_alpha(0.55f));
+    if (glass) {
+        list.glass(glass, panel, 36, Color::rgb(0xffffff));
+    }
+    draw_panel(list, panel, 36, 1.0f, kBrand);
+
+    const float px = panel.x + 52.0f;
+    const float pw = panel.w - 104.0f;
+    caps(list, f, "MODEL BENCHMARK", px, panel.y + 54, 20, kBrand);
+    char hdr_right[64];
+    std::snprintf(hdr_right, sizeof(hdr_right), "%zu saved", bench_.results.size());
+    ui::text(list, f.mono, hdr_right, px + pw, panel.y + 54, 18, kInk.with_alpha(kMuted), gfx::Align::right);
+    ui::text(list, f.regular, "Deterministic /completion probes across fitting context sizes (saved to benchmarks.json & benchmarks.txt).",
+             px, panel.y + 88, 19, kInk.with_alpha(kMuted));
+
+    std::vector<const ModelRow *> fit_models;
+    for (const auto & m : live_.models) {
+        if (m.fits) {
+            fit_models.push_back(&m);
+        }
+    }
+    const int n_models = static_cast<int>(fit_models.size());
+    const ModelRow * sel = (n_models > 0) ? fit_models[static_cast<size_t>(std::clamp(bench_model_idx_, 0, n_models - 1))] : nullptr;
+
+    // Top control/progress area
+    const Rect top_box{ px, panel.y + 112.0f, pw, 224.0f };
+    list.bordered_rect(top_box, 20, kInk.with_alpha(0.03f), 1.5f, kInk.with_alpha(0.09f));
+
+    if (bench_.running) {
+        char badge[64];
+        std::snprintf(badge, sizeof(badge), "STEP %d / %d  \xC2\xB7  %uk %s",
+                      bench_.tier_index + 1, std::max(1, bench_.tier_count),
+                      bench_.current_ctx / 1024, bench_.kv_type.empty() ? "auto" : bench_.kv_type.c_str());
+        caps(list, f, badge, top_box.x + 28, top_box.y + 42, 16, kBrand);
+        ui::text(list, f.semibold, f.semibold.font->fit(bench_.model_label, 30, top_box.w - 300),
+                 top_box.x + 28, top_box.y + 86, 30, kInk);
+        char elap[32];
+        std::snprintf(elap, sizeof(elap), "%.0f s", bench_.elapsed_s);
+        ui::text(list, f.mono, elap, top_box.x + top_box.w - 28, top_box.y + 86, 26, kInk.with_alpha(kMuted), gfx::Align::right);
+        std::string phase_line = bench_.status;
+        if (bench_.phase == "generating" && bench_.tokens_target > 0) {
+            char gbuf[128];
+            std::snprintf(gbuf, sizeof(gbuf), "Generating %d / %d tokens  \xC2\xB7  %.1f tok/s",
+                          bench_.tokens_done, bench_.tokens_target, bench_.live_tps);
+            phase_line = gbuf;
+        }
+        ui::text(list, f.regular, f.regular.font->fit(phase_line, 21, top_box.w - 56),
+                 top_box.x + 28, top_box.y + 128, 21, kCyan);
+        float prog = 0.0f;
+        const float tier_span = bench_.tier_count > 0 ? 1.0f / static_cast<float>(bench_.tier_count) : 1.0f;
+        float within = 0.1f;
+        if (bench_.phase == "warming") {
+            within = 0.25f;
+        } else if (bench_.phase == "prefilling") {
+            within = 0.45f;
+        } else if (bench_.phase == "generating" && bench_.tokens_target > 0) {
+            within = 0.50f + 0.48f * std::min(1.0f, static_cast<float>(bench_.tokens_done) / static_cast<float>(bench_.tokens_target));
+        } else if (bench_.phase == "switching") {
+            within = 0.05f;
+        }
+        prog = std::min(1.0f, static_cast<float>(bench_.tier_index) * tier_span + within * tier_span);
+        bar(list, { top_box.x + 28, top_box.y + 154, top_box.w - 56, 14 }, prog, kBrand);
+        ui::text(list, f.regular, "Square cancels cleanly. Circle hides this overlay (benchmark keeps running).",
+                 top_box.x + 28, top_box.y + 196, 18, kInk.with_alpha(kFaint));
+    } else if (!sel) {
+        ui::text(list, f.regular, "No fitting models found on internal, M.2, or USB storage.",
+                 top_box.cx(), top_box.cy() + 8, 24, kInk.with_alpha(kFaint), gfx::Align::center);
+    } else {
+        std::string model_val = sel->label;
+        char mmeta[64];
+        std::snprintf(mmeta, sizeof(mmeta), "%s  \xC2\xB7  %.1f GiB", sel->drive.c_str(), sel->size_gib);
+
+        std::string scope_val = "All fitting";
+        std::string scope_hint;
+        if (!sel->ctx_plans.empty()) {
+            const uint32_t mn = sel->ctx_plans.front().ctx / 1024;
+            const uint32_t mx = sel->ctx_plans.back().ctx / 1024;
+            char abuf[96];
+            std::snprintf(abuf, sizeof(abuf), "All fitting (%uk-%uk \xC2\xB7 %zu runs)", mn, mx, sel->ctx_plans.size());
+            scope_val = abuf;
+            scope_hint = "1 deterministic prompt per fitting context tier; restarts cleanly between tiers.";
+        }
+        if (bench_scope_idx_ == 1) {
+            scope_val = "Quick (current ctx)";
+            scope_hint = "512-token prompt, 128 output tokens. Zero restart when the model is already loaded.";
+        } else if (bench_scope_idx_ >= 2 && (bench_scope_idx_ - 2) < static_cast<int>(sel->ctx_plans.size())) {
+            const auto & cp = sel->ctx_plans[static_cast<size_t>(bench_scope_idx_ - 2)];
+            char sbuf[96];
+            std::snprintf(sbuf, sizeof(sbuf), "%uk (%s%s)", cp.ctx / 1024, cp.kv_type.c_str(),
+                          cp.strata_moe ? ", Strata" : "");
+            scope_val = sbuf;
+            char hbuf[128];
+            std::snprintf(hbuf, sizeof(hbuf), "Prompt target ~%d tok + 128 decode tok (%s).",
+                          bench_prompt_target_tokens(cp.ctx, false), cp.why.c_str());
+            scope_hint = hbuf;
+        }
+
+        const char * labels[3] = { "MODEL", "CONTEXT", "ACTION" };
+        for (int r = 0; r < 3; ++r) {
+            const Rect row{ top_box.x + 20, top_box.y + 16 + r * 66.0f, top_box.w - 40, 56 };
+            const bool foc = (bench_row_ == r);
+            if (foc) {
+                list.glow(row, 14, 14, kBrand.with_alpha(0.16f));
+                list.bordered_rect(row, 14, kBrand.with_alpha(0.10f), 2.0f, kBrand);
+            } else {
+                list.rounded_rect(row, 14, kInk.with_alpha(0.03f));
+            }
+            caps(list, f, labels[r], row.x + 24, row.cy() + 6, 15, foc ? kBrand : kInk.with_alpha(kMuted));
+            if (r == 0) {
+                ui::text(list, f.semibold, f.semibold.font->fit(model_val, 22, 720), row.x + 170, row.cy() + 8, 22, kInk);
+                ui::text(list, f.mono, mmeta, row.x + row.w - 58, row.cy() + 7, 18, kInk.with_alpha(kMuted), gfx::Align::right);
+                ui::text(list, f.mono, "\xE2\x97\x80", row.x + 144, row.cy() + 8, 22, kInk.with_alpha(bench_model_idx_ > 0 ? 0.8f : 0.2f), gfx::Align::center);
+                ui::text(list, f.mono, "\xE2\x96\xB6", row.x + row.w - 28, row.cy() + 8, 22, kInk.with_alpha(bench_model_idx_ + 1 < n_models ? 0.8f : 0.2f), gfx::Align::center);
+            } else if (r == 1) {
+                const int n_scopes = 2 + static_cast<int>(sel->ctx_plans.size());
+                ui::text(list, f.semibold, f.semibold.font->fit(scope_val, 22, 420), row.x + 170, row.cy() + 8, 22, kInk);
+                ui::text(list, f.regular, f.regular.font->fit(scope_hint, 17, 620), row.x + row.w - 58, row.cy() + 6, 17, kInk.with_alpha(kFaint), gfx::Align::right);
+                ui::text(list, f.mono, "\xE2\x97\x80", row.x + 144, row.cy() + 8, 22, kInk.with_alpha(bench_scope_idx_ > 0 ? 0.8f : 0.2f), gfx::Align::center);
+                ui::text(list, f.mono, "\xE2\x96\xB6", row.x + row.w - 28, row.cy() + 8, 22, kInk.with_alpha(bench_scope_idx_ + 1 < n_scopes ? 0.8f : 0.2f), gfx::Align::center);
+            } else {
+                const std::string action_txt = bench_clear_confirm_
+                    ? std::string("Press Triangle again to clear saved history")
+                    : (bench_.error.empty() ? std::string("Start benchmark") : ("Start benchmark  \xC2\xB7  Last: " + bench_.error));
+                ui::text(list, f.semibold, f.semibold.font->fit(action_txt, 22, row.w - 240),
+                         row.x + 170, row.cy() + 8, 22, bench_clear_confirm_ ? kRose : (foc ? kBrand : kInk));
+                caps(list, f, "CROSS", row.x + row.w - 28, row.cy() + 6, 14, foc ? kBrand : kInk.with_alpha(kFaint), gfx::Align::right);
+            }
+        }
+    }
+
+    // Bottom saved results table
+    const float tbl_y = panel.y + 372.0f;
+    caps(list, f, "SAVED RESULTS", px, tbl_y, 15, kCyan);
+    const float hy = tbl_y + 30.0f;
+    const float c_model = px;
+    const float c_ctx   = px + 440;
+    const float c_pp    = px + 650;
+    const float c_tg    = px + 790;
+    const float c_ttft  = px + 930;
+    const float c_pwr   = px + 1090;
+    const float c_temp  = px + pw;
+    caps(list, f, "MODEL", c_model, hy, 13, kInk.with_alpha(kMuted));
+    caps(list, f, "CTX / KV", c_ctx, hy, 13, kInk.with_alpha(kMuted));
+    caps(list, f, "PP (t/s)", c_pp, hy, 13, kInk.with_alpha(kMuted), gfx::Align::right);
+    caps(list, f, "TG (t/s)", c_tg, hy, 13, kInk.with_alpha(kMuted), gfx::Align::right);
+    caps(list, f, "TTFT", c_ttft, hy, 13, kInk.with_alpha(kMuted), gfx::Align::right);
+    caps(list, f, "PWR / J", c_pwr, hy, 13, kInk.with_alpha(kMuted), gfx::Align::right);
+    caps(list, f, "SOC", c_temp, hy, 13, kInk.with_alpha(kMuted), gfx::Align::right);
+    list.rounded_rect({ px, hy + 10, pw, 1 }, 0, kInk.with_alpha(0.12f));
+
+    if (bench_.results.empty()) {
+        ui::text(list, f.regular, "No saved benchmark runs yet. Pick a model and press Start benchmark.",
+                 panel.cx(), tbl_y + 210, 22, kInk.with_alpha(kFaint), gfx::Align::center);
+    } else {
+        const int total = static_cast<int>(bench_.results.size());
+        const int first = std::clamp(bench_scroll_, 0, std::max(0, total - 6));
+        const int shown = std::min(6, total - first);
+        for (int i = 0; i < shown; ++i) {
+            const BenchResult & r = bench_.results[static_cast<size_t>(first + i)];
+            const float ry = hy + 20.0f + i * 62.0f;
+            const bool same_model = sel && r.model_file == sel->file;
+            const Rect rbox{ px - 8, ry, pw + 16, 54 };
+            if (same_model) {
+                list.rounded_rect(rbox, 10, kBrand.with_alpha(0.06f));
+            } else if (i % 2 == 1) {
+                list.rounded_rect(rbox, 10, kInk.with_alpha(0.025f));
+            }
+            const bool ok = r.status == "ok";
+            ui::text(list, f.semibold, f.semibold.font->fit(r.model_label, 19, 415), c_model, ry + 34, 19, ok ? kInk : kRose);
+            char cbuf[40];
+            std::snprintf(cbuf, sizeof(cbuf), "%uk %s%s", r.ctx / 1024, r.kv_type.empty() ? "-" : r.kv_type.c_str(),
+                          r.strata_moe ? " *" : "");
+            ui::text(list, f.mono, cbuf, c_ctx, ry + 34, 18, kInk.with_alpha(0.86f));
+            if (ok) {
+                char buf[32];
+                std::snprintf(buf, sizeof(buf), "%.1f", r.prompt_tps);
+                ui::text(list, f.mono, buf, c_pp, ry + 34, 18, kCyan, gfx::Align::right);
+                std::snprintf(buf, sizeof(buf), "%.2f", r.gen_tps);
+                ui::text(list, f.mono, buf, c_tg, ry + 34, 18, kLime, gfx::Align::right);
+                std::snprintf(buf, sizeof(buf), "%.2fs", r.ttft_s);
+                ui::text(list, f.mono, buf, c_ttft, ry + 34, 18, kInk, gfx::Align::right);
+                if (r.avg_watts > 0.0) {
+                    std::snprintf(buf, sizeof(buf), "%.0fW/%.1f", r.avg_watts, r.joules_per_tok);
+                } else {
+                    std::snprintf(buf, sizeof(buf), "%s", kDash);
+                }
+                ui::text(list, f.mono, buf, c_pwr, ry + 34, 18, Color::rgb(0xffd166), gfx::Align::right);
+                if (r.peak_soc_c > -100.0) {
+                    std::snprintf(buf, sizeof(buf), "%.0f\xC2\xB0" "C", r.peak_soc_c);
+                } else {
+                    std::snprintf(buf, sizeof(buf), "%s", kDash);
+                }
+                ui::text(list, f.mono, buf, c_temp, ry + 34, 18, kHeat, gfx::Align::right);
+            } else {
+                const std::string err_txt = r.status + (r.error.empty() ? "" : (": " + r.error));
+                ui::text(list, f.regular, f.regular.font->fit(err_txt, 17, c_temp - c_pp + 140),
+                         c_temp, ry + 33, 17, kRose, gfx::Align::right);
+            }
+        }
+    }
+    list.pop_opacity();
 }
 
 // Rows come sorted by path, so they group by drive (/data, then /mnt/ext0,
@@ -1937,7 +2323,7 @@ void Dashboard::draw_settings(gfx::DrawList & list) const {
                      kInk.with_alpha(focused ? 0.95f : 0.66f), gfx::Align::right);
         } else if (sr.id == Setting::clear_scratch || sr.id == Setting::debug_report || sr.id == Setting::io_probe ||
                    sr.id == Setting::sleep_screen || sr.id == Setting::apply_ports || sr.id == Setting::check_update ||
-                   sr.id == Setting::install_update) {
+                   sr.id == Setting::install_update || sr.id == Setting::benchmark) {
             // An action row: what it would delete, the last report/probe, and a chevron.
             char t[80];
             std::snprintf(t, sizeof(t), "%.2f GiB in the folder", live_.scratch_gib);
@@ -1945,6 +2331,16 @@ void Dashboard::draw_settings(gfx::DrawList & list) const {
             Color ink = focused ? (sr.id == Setting::clear_scratch ? kRose : kCyan) : kInk.with_alpha(0.6f);
             if (sr.id == Setting::clear_scratch) {
                 v = t;
+            } else if (sr.id == Setting::benchmark) {
+                if (bench_.running) {
+                    std::snprintf(t, sizeof(t), "Running %d/%d \xC2\xB7 %uk",
+                                  bench_.tier_index + 1, std::max(1, bench_.tier_count), bench_.current_ctx / 1024);
+                    v = t;
+                    ink = kBrand;
+                } else {
+                    std::snprintf(t, sizeof(t), "%zu saved \xC2\xB7 Cross to open", bench_.results.size());
+                    v = t;
+                }
             } else if (sr.id == Setting::io_probe) {
                 v = io_probe_note_;
             } else if (sr.id == Setting::sleep_screen) {
@@ -2394,12 +2790,23 @@ void Dashboard::draw_logs(gfx::DrawList & list) const {
 
 void Dashboard::draw_hints(DashboardFrame & frame) const {
     const ui::GlyphStyle style = ui::GlyphStyle::dark();
-    if (library_.value > 0.5f) {
+    if (bench_panel_.value > 0.5f) {
+        if (bench_.running) {
+            const ui::Hint hints[] = { { ui::Button::square, "Cancel" }, { ui::Button::l2, "Scroll" }, { ui::Button::circle, "Hide" } };
+            ui::draw_hints(frame.overlay, fonts_, style, hints, 3, kGridX + kGridW, true);
+        } else {
+            const ui::Hint hints[] = { { ui::Button::dpad, "Select" }, { ui::Button::cross, bench_row_ == 2 ? "Start" : "Next" },
+                                       { ui::Button::triangle, bench_clear_confirm_ ? "Confirm clear" : "Clear history" },
+                                       { ui::Button::circle, "Back" } };
+            ui::draw_hints(frame.overlay, fonts_, style, hints, 4, kGridX + kGridW, true);
+        }
+    } else if (library_.value > 0.5f) {
         const bool on  = library_cursor_ < (int) live_.models.size();
         const ModelRow * m = on ? &live_.models[(size_t) library_cursor_] : nullptr;
         const char * act = !m ? "Load" : m->current ? "Unload" : "Load";
-        const ui::Hint hints[] = { { ui::Button::dpad, "Choose" }, { ui::Button::cross, act }, { ui::Button::circle, "Back" } };
-        ui::draw_hints(frame.overlay, fonts_, style, hints, 3, kGridX + kGridW, true);
+        const ui::Hint hints[] = { { ui::Button::dpad, "Choose" }, { ui::Button::cross, act },
+                                   { ui::Button::square, "Benchmark" }, { ui::Button::circle, "Back" } };
+        ui::draw_hints(frame.overlay, fonts_, style, hints, 4, kGridX + kGridW, true);
     } else if (details_.value > 0.5f) {
         const ui::Hint hints[] = { { ui::Button::triangle, "Library" }, { ui::Button::circle, "Back" } };
         const bool model = detail_tile_ == kModel;
@@ -2417,7 +2824,7 @@ void Dashboard::draw_hints(DashboardFrame & frame) const {
             const bool action = row_id == Setting::clear_scratch || row_id == Setting::debug_report ||
                                 row_id == Setting::io_probe || row_id == Setting::sleep_screen ||
                                 row_id == Setting::apply_ports || row_id == Setting::check_update ||
-                                row_id == Setting::install_update;
+                                row_id == Setting::install_update || row_id == Setting::benchmark;
             const bool toggle = is_toggle(row_id) || action;
             const bool is_port = row_id == Setting::api_port || row_id == Setting::web_port;
             if (is_port) {
@@ -2433,6 +2840,7 @@ void Dashboard::draw_hints(DashboardFrame & frame) const {
                                                                 : row_id == Setting::apply_ports  ? "Restart"
                                                                 : row_id == Setting::check_update ? "Check"
                                                                 : row_id == Setting::install_update ? "Update"
+                                                                : row_id == Setting::benchmark    ? "Open"
                                                                                                   : "Switch" },
                                            { ui::Button::circle, "Back" } };
                 const ui::Hint plain[] = { { ui::Button::dpad, "Change" }, { ui::Button::circle, "Back" } };
@@ -2528,11 +2936,12 @@ void Dashboard::draw(DashboardFrame & frame) const {
     scene.pop_transform();
     draw_header(scene);
     draw_tabs(scene);
-    if (library_.value > 0.01f || details_.value > 0.01f || ip_panel_.value > 0.01f) {
+    if (library_.value > 0.01f || details_.value > 0.01f || ip_panel_.value > 0.01f || bench_panel_.value > 0.01f) {
         frame.glass = true;
         draw_library(frame.overlay, frame.glass_texture);
         draw_details(frame.overlay, frame.glass_texture);
         draw_ip_overlay(frame.overlay, frame.glass_texture);
+        draw_bench(frame.overlay, frame.glass_texture);
     }
     if (storage_open_) {
         draw_storage(frame.overlay);  // with its own hint: the page's buttons wait

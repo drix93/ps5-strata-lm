@@ -10,6 +10,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "bench.hpp"
 #include "market.hpp"
 #include "settings.hpp"
 #include "stats.hpp"
@@ -68,6 +69,8 @@ class Dashboard {
         storage_open_ = true;
     }
     void open_library();  // over the dashboard, cursor on the loaded model
+    void open_bench(const std::string & model_path = {});
+    void set_bench(BenchView view) { bench_ = std::move(view); }
     void set_settings(const Settings & s) { settings_ = s; }
     const Settings & settings() const { return settings_; }
     void set_logs(std::vector<std::string> app, std::vector<std::string> llama);
@@ -91,9 +94,10 @@ class Dashboard {
         enum Kind { none, load, unload, settings, clear_scratch, market_search, market_open, market_plan, market_download,
                     market_download_unload, download_pause, download_resume, download_remove, storage_hen,
                     storage_app, debug_report, io_probe, sleep_screen, toggle_headless, check_update, install_update,
-                    restart_ports } kind = none;
+                    restart_ports, bench_start, bench_cancel, bench_clear } kind = none;
         std::string path;   // a model, a market query, or the folder a download goes to (empty: the setting)
         int repo = -1, file = -1;  // a market file, or (repo) a download's index
+        std::string extra;  // benchmark scope ("all", "quick", or exact ctx integer)
     };
     Request take_request() {
         Request r = request_;
@@ -111,6 +115,8 @@ class Dashboard {
     void draw_tabs(hui::gfx::DrawList & list) const;
     void draw_details(hui::gfx::DrawList & list, std::uint32_t glass) const;
     void draw_ip_overlay(hui::gfx::DrawList & list, std::uint32_t glass) const;
+    void draw_bench(hui::gfx::DrawList & list, std::uint32_t glass) const;
+    void update_bench(const hui::InputFrame & input, hui::ui::Feedback & feedback);
     void draw_usage_details(hui::gfx::DrawList & list, const hui::gfx::Rect & panel) const;
     void draw_power_details(hui::gfx::DrawList & list, const hui::gfx::Rect & panel) const;
     void draw_settings(hui::gfx::DrawList & list) const;
@@ -168,6 +174,16 @@ class Dashboard {
 
     bool               ip_open_ = false;
     hui::tween::Spring ip_panel_;   // 0 closed, 1 open
+
+    BenchView          bench_;
+    bool               bench_open_ = false;
+    hui::tween::Spring bench_panel_;
+    int                bench_row_ = 0;         // 0 model, 1 context scope, 2 start button
+    int                bench_model_idx_ = 0;   // index into fitting models
+    int                bench_scope_idx_ = 0;   // 0 all fitting, 1 quick, 2+ specific ctx tier
+    int                bench_scroll_ = 0;      // saved results scroll offset
+    bool               bench_clear_confirm_ = false;
+    std::string        bench_prefill_model_;
 
     int   page_ = 0;
     int   page_from_ = 0;

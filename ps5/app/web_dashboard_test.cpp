@@ -44,6 +44,8 @@ int main() {
         true,
         true,
         "Internal storage",
+        { { 4096, "q8_0", true, 7.2, 76.0, true, "Strata NVMe: 4k q8_0" },
+          { 32768, "q8_0", true, 7.0, 74.0, true, "Strata NVMe: 32k q8_0" } },
     });
 
     ps5lm::Settings s;
@@ -69,11 +71,29 @@ int main() {
     uv.available       = true;
     uv.checked         = true;
     uv.status          = "v0.10.5 available (ps5-drive)";
-    const auto j2 = nlohmann::json::parse(ps5lm::build_state_json(live, s, disp, "OK", "dbg", 8082, 8081, uv));
+    ps5lm::BenchView bv;
+    bv.running      = true;
+    bv.phase        = "generating";
+    bv.model_label  = "Qwen4-35B-A3B-UD-IQ2_XS";
+    bv.tier_index   = 1;
+    bv.tier_count   = 4;
+    bv.current_ctx  = 8192;
+    bv.kv_type      = "q8_0";
+    bv.tokens_done  = 44;
+    bv.tokens_target = 128;
+    bv.live_tps     = 11.2;
+    const auto j2 = nlohmann::json::parse(ps5lm::build_state_json(live, s, disp, "OK", "dbg", 8082, 8081, uv, bv));
     assert(j2["update"]["available"] == true);
     assert(j2["update"]["state"] == "available");
     assert(j2["update"]["latest_version"] == "0.10.5");
     assert(j2["update"]["source"] == "ps5-drive");
+    assert(j2["bench"]["running"] == true);
+    assert(j2["bench"]["phase"] == "generating");
+    assert(j2["bench"]["current_ctx"] == 8192);
+    assert(j2["bench"]["tier_index"] == 1 && j2["bench"]["tier_count"] == 4);
+    assert(j2["models"][0]["ctx_plans"].size() == 2);
+    assert(j2["models"][0]["ctx_plans"][0]["ctx"] == 4096);
+    assert(j2["models"][0]["ctx_plans"][1]["ctx"] == 32768);
     assert(j.is_object());
     assert(j["version"].is_string());
     assert(j["web_port"] == 8082);

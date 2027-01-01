@@ -42,6 +42,7 @@
 
 #include <GL/glcorearb.h>
 
+#include "bench.hpp"
 #include "dashboard.hpp"
 #include "fast_http.hpp"
 #include "fetch.hpp"
@@ -113,7 +114,7 @@ uint16_t               g_active_web_port = 8082;
 
 // The app's folder: /data/PS5LM once the HEN opens /data to the title, else
 // its own /download0 (a 256 MiB image: room for the state, not for models).
-std::string kDir, kLog, kArgs, kChoice, kQuit, kSettings, kScratch, kLlamaLog, kModels;
+std::string kDir, kLog, kArgs, kChoice, kQuit, kSettings, kScratch, kLlamaLog, kModels, kBenchJob;
 std::vector<std::string> kModelDirs;
 const std::string kStorageModels = "/download0/PS5LM/models";
 // "app" once the user chose to go on without the HEN (the startup prompt).
@@ -130,6 +131,7 @@ void set_dir(const std::string & dir) {
     kScratch  = dir + "/scratch";
     kLlamaLog = dir + "/llama.log";
     kModels   = dir + "/models";
+    kBenchJob = dir + "/bench-job.json";
     // /app0/models is the title's own folder (/data/homebrew/<title>/models
     // over FTP): a sandboxed title reads it without any HEN.
     kModelDirs = { kModels, "/data/ps5-drive/models", "/data/ps5-drive", "/app0/models",
@@ -809,6 +811,8 @@ struct Models {
     double                 budget_gib = 0;   // GPU memory free before any model
     std::vector<ModelRow>  rows;
     std::string            running;          // path of the model llama-server has
+    bool                   running_use_mtp = false;
+    double                 running_size_gib = 0.0;
     pthread_t              server{};
     bool                   server_started = false;
     Settings               settings;
@@ -883,6 +887,10 @@ struct Models {
             row.size_gib = m.file_bytes / 1073741824.0;
             row.preset = pre ? pre->label : "";
             row.current = path == running;
+            for (const auto & cp : plan_model_contexts(m, budget_gib, kv, settings.api_port)) {
+                row.ctx_plans.push_back({ cp.ctx, cp.kv_type, cp.strata_moe, cp.moe_cache_gib, cp.moe_cache_pct,
+                                          cp.use_mtp, cp.why });
+            }
             rows.push_back(row);
             std::printf("ps5lm-app: model %s (%s): %s\n", m.file_name.c_str(), m.arch.c_str(), p.why.c_str());
         }
@@ -914,6 +922,8 @@ struct Models {
         model_part.ctx           = p.ctx;
         model_part.kv_type       = p.kv_type;
         model_part.kv_gib        = p.kv_gib;
+        running_use_mtp          = p.use_mtp;
+        running_size_gib         = m.file_bytes / 1073741824.0;
         return p.fits ? p.args : std::vector<std::string>{};
     }
 
@@ -1355,6 +1365,9 @@ int main(int, char **) {
     stats.start(g_active_api_port, g_active_web_port);
     models.scan(stats);
 
+    BenchRunner bench;
+    bench.configure(kDir, g_active_api_port, models.settings.headless, [&] { return stats.snapshot(); }, true);
+
     std::string last_debug_note = "Logs, settings and the console's state in one file";
     Updater updater;
     {
@@ -1369,16 +1382,93 @@ int main(int, char **) {
     WebDashboard web_dash;
     web_dash.set_notes(get_ioprobe_note(), last_debug_note);
     web_dash.set_update(updater.snapshot());
+    web_dash.set_bench(bench.snapshot());
     web_dash.start(g_active_web_port, g_active_api_port, [&] { return stats.snapshot(); }, kLog, kLlamaLog, models.settings,
                    { ui_ok, false, models.settings.auto_sleep_screen, models.settings.headless });
 
-    // Which model: app-args.txt verbatim, else model.txt, which the library
-    // writes just before restarting the app for a switch and which is used
-    // once, else the default model when Settings asks for it at launch. A
-    // plain launch otherwise loads nothing and opens the library.
+    // Crash-safe in-app benchmark job recovery (survives LoadExec without touching settings.json).
+    BenchJob bench_job = load_bench_job(kBenchJob);
+    bool     bench_tier_started   = false;
+    double   bench_model_size_gib = 0.0;
+    bool     bench_use_mtp        = false;
+    uint32_t bench_loaded_ctx     = 0;
+    std::string bench_loaded_kv;
+    if (bench_job.active && bench_job.loading_started) {
+        const uint32_t failed_ctx = (bench_job.index >= 0 && bench_job.index < static_cast<int>(bench_job.tiers.size()))
+                                        ? bench_job.tiers[static_cast<size_t>(bench_job.index)]
+                                        : 0;
+        BenchResult fail_res;
+        fail_res.run_id        = bench_job.run_id;
+        fail_res.model_file    = bench_job.model_path;
+        fail_res.model_label   = bench_job.model_label;
+        fail_res.ctx           = failed_ctx;
+        fail_res.quick_prompt  = bench_job.quick_prompt;
+        fail_res.headless      = models.settings.headless;
+        fail_res.status        = "failed";
+        fail_res.error         = "App crashed while loading model at " + std::to_string(failed_ctx / 1024) + "k";
+        bench.record_result(fail_res);
+        bench.set_idle_message("failed", fail_res.error, fail_res.error);
+        std::printf("ps5lm-app: benchmark crash recovery: %s\n", fail_res.error.c_str());
+        notify(("PS5LM Strata: " + fail_res.error).c_str());
+        clear_bench_job(kBenchJob);
+        bench_job = {};
+    }
+
+    // Which model: active benchmark job, else app-args.txt verbatim, else
+    // model.txt (written before restarting for a switch), else the default
+    // model when Settings asks for it at launch. A plain launch otherwise
+    // loads nothing and opens the library.
     Live model_part;
     std::string path;
-    if (!args.empty()) {
+    if (bench_job.active && bench_job.index >= 0 && bench_job.index < static_cast<int>(bench_job.tiers.size())) {
+        const uint32_t tier_ctx = bench_job.tiers[static_cast<size_t>(bench_job.index)];
+        const ModelInfo info = read_model_info(bench_job.model_path);
+        const Plan p = info.ok ? plan_model(info, models.budget_gib, tier_ctx, models.kv_force(), g_active_api_port) : Plan{};
+        if (!info.ok || !p.fits) {
+            BenchResult fail_res;
+            fail_res.run_id        = bench_job.run_id;
+            fail_res.model_file    = bench_job.model_path;
+            fail_res.model_label   = bench_job.model_label;
+            fail_res.ctx           = tier_ctx;
+            fail_res.quick_prompt  = bench_job.quick_prompt;
+            fail_res.headless      = models.settings.headless;
+            fail_res.status        = "failed";
+            fail_res.error         = info.ok ? p.why : info.error;
+            bench.record_result(fail_res);
+            bench.set_idle_message("failed", fail_res.error, fail_res.error);
+            clear_bench_job(kBenchJob);
+            bench_job = {};
+        } else {
+            const Preset * pre = find_preset(info);
+            path                     = bench_job.model_path;
+            args                     = p.args;
+            model_part.model_label   = base_name(path);
+            model_part.model_file    = path;
+            model_part.plan          = p.why;
+            model_part.args          = p.args;
+            model_part.model_arch    = info.arch;
+            model_part.preset        = pre ? pre->label : "";
+            model_part.model_gib     = p.weights_gib + p.moe_cache_gib;
+            model_part.moe_cache_gib = p.moe_cache_gib;
+            model_part.moe_cache_pct = p.moe_cache_pct;
+            model_part.ctx           = p.ctx;
+            model_part.kv_type       = p.kv_type;
+            model_part.kv_gib        = p.kv_gib;
+            models.running_use_mtp   = p.use_mtp;
+            models.running_size_gib  = info.file_bytes / 1073741824.0;
+            bench_model_size_gib     = models.running_size_gib;
+            bench_use_mtp            = p.use_mtp;
+            bench_loaded_ctx         = p.ctx;
+            bench_loaded_kv          = p.kv_type;
+            bench_job.model_label    = model_part.model_label;
+            bench_job.loading_started = true;
+            save_bench_job(kBenchJob, bench_job);
+            bench.set_loading_view(bench_job, p.ctx, p.kv_type);
+            std::printf("ps5lm-app: benchmark loading %s tier %d/%zu (%uk %s)\n",
+                        path.c_str(), bench_job.index + 1, bench_job.tiers.size(),
+                        p.ctx / 1024, p.kv_type.c_str());
+        }
+    } else if (!args.empty()) {
         const auto m = std::find(args.begin(), args.end(), "-m");
         path = m != args.end() && m + 1 != args.end() ? *(m + 1) : "";
         model_part.model_label = base_name(path);
@@ -1430,6 +1520,7 @@ int main(int, char **) {
         dash = std::make_unique<Dashboard>(fonts);
         dash->set_settings(models.settings);
         dash->set_update(updater.snapshot());
+        dash->set_bench(bench.snapshot());
     }
 
     Market    market;
@@ -1443,6 +1534,10 @@ int main(int, char **) {
     }
     bool      library_shown = false;  // opened once at launch when no model is loaded
     bool      scratch_warned = false;
+    if (dash && bench_job.active) {
+        dash->open_bench(bench_job.model_path);
+        library_shown = true;
+    }
     // Downloads left queued or running carry on, on their own page.
     unlink((kDir + "/download.txt").c_str());  // the queue file replaced this one (v0.7.0)
     market.load_queue();
@@ -1501,12 +1596,15 @@ int main(int, char **) {
         if (n % 15 == 0) {
             const std::string io_note = get_ioprobe_note();
             const UpdateView uv = updater.snapshot();
+            const BenchView bv = bench.snapshot();
             if (dash) {
                 dash->set_io_probe_note(io_note);
                 dash->set_update(uv);
+                dash->set_bench(bv);
             }
             web_dash.set_notes(io_note, last_debug_note);
             web_dash.set_update(uv);
+            web_dash.set_bench(bv);
             const bool busy_upd = uv.state == UpdateState::downloading ||
                                   uv.state == UpdateState::verifying ||
                                   uv.state == UpdateState::applying;
@@ -1518,6 +1616,7 @@ int main(int, char **) {
                 update_busy_shown = false;
             }
             if (uv.state == UpdateState::ready_restart && restart_at == 0) {
+                clear_bench_job(kBenchJob);
                 std::ofstream(kChoice) << (models.running.empty() ? std::string("none") : models.running) << "\n";
                 std::printf("ps5lm-app: update v%s applied; restarting via LoadExec\n", uv.latest_version.c_str());
                 if (dash) {
@@ -1526,6 +1625,61 @@ int main(int, char **) {
                 manual_screen_sleep = false;
                 screen_is_black = false;
                 restart_at = n + (ui_ok ? 3 : 1);
+            }
+        }
+        // In-app benchmark state machine: start tier once ready, record load OOM, advance multi-context sweep.
+        if (bench_job.active && !bench_tier_started && restart_at == 0) {
+            if (live.state == ServerState::ready) {
+                bench_job.loading_started = false;
+                save_bench_job(kBenchJob, bench_job);
+                bench_tier_started = bench.start_tier(bench_job, live, bench_model_size_gib, bench_use_mtp);
+            } else if (live.state == ServerState::failed) {
+                const uint32_t fail_ctx = bench_loaded_ctx > 0 ? bench_loaded_ctx
+                                        : (bench_job.index >= 0 && bench_job.index < static_cast<int>(bench_job.tiers.size())
+                                               ? bench_job.tiers[static_cast<size_t>(bench_job.index)] : 0);
+                BenchResult fail_res;
+                fail_res.run_id       = bench_job.run_id;
+                fail_res.model_file   = bench_job.model_path;
+                fail_res.model_label  = bench_job.model_label;
+                fail_res.ctx          = fail_ctx;
+                fail_res.kv_type      = bench_loaded_kv;
+                fail_res.quick_prompt = bench_job.quick_prompt;
+                fail_res.headless     = models.settings.headless;
+                fail_res.status       = "failed";
+                fail_res.error        = "Failed to load at " + std::to_string(fail_ctx / 1024) + "k (see llama.log)";
+                bench.record_result(fail_res);
+                bench.set_idle_message("failed", fail_res.error, fail_res.error);
+                notify(("PS5LM Strata: " + fail_res.error).c_str());
+                clear_bench_job(kBenchJob);
+                bench_job = {};
+            }
+        }
+        if (std::string bstatus; bench.poll_tier_finished(bstatus)) {
+            bench_tier_started = false;
+            if (bstatus == "cancelled") {
+                clear_bench_job(kBenchJob);
+                bench_job = {};
+                notify("PS5LM Strata: benchmark cancelled");
+            } else if (bench_job.active) {
+                bench_job.index++;
+                if (bench_job.index < static_cast<int>(bench_job.tiers.size())) {
+                    bench_job.loading_started = false;
+                    save_bench_job(kBenchJob, bench_job);
+                    const uint32_t next_ctx = bench_job.tiers[static_cast<size_t>(bench_job.index)];
+                    bench.set_switching_view(bench_job, next_ctx);
+                    if (dash) {
+                        char msg[128];
+                        std::snprintf(msg, sizeof(msg), "Step %d/%zu: switching to %uk context...",
+                                      bench_job.index + 1, bench_job.tiers.size(), next_ctx / 1024);
+                        dash->set_busy("Benchmarking " + bench_job.model_label, msg);
+                    }
+                    restart_at = n + (ui_ok ? 3 : 1);
+                } else {
+                    const std::string done_label = bench_job.model_label;
+                    clear_bench_job(kBenchJob);
+                    bench_job = {};
+                    notify(("PS5LM Strata: benchmark done (" + done_label + ")").c_str());
+                }
             }
         }
         if (!boot_upd_retried && (now - boot_us) >= 12000000) {
@@ -1676,6 +1830,7 @@ int main(int, char **) {
         // A restart asked for a few frames ago, once the busy screen is up.
         if (restart_at != 0 && n >= restart_at) {
             std::fflush(nullptr);
+            bench.stop();
             web_dash.stop();
             models.stop();
             sceSystemServiceLoadExec("/app0/eboot.bin", nullptr);
@@ -1698,6 +1853,7 @@ int main(int, char **) {
             }
             std::printf("ps5lm-app: settings saved\n");
         } else if (req.kind == Dashboard::Request::restart_ports) {
+            clear_bench_job(kBenchJob);
             save_settings(kSettings.c_str(), models.settings);
             web_dash.set_settings(models.settings);
             std::ofstream(kChoice) << (models.running.empty() ? std::string("none") : models.running) << "\n";
@@ -1719,6 +1875,7 @@ int main(int, char **) {
         } else if (req.kind == Dashboard::Request::install_update) {
             updater.install_async();
         } else if (req.kind == Dashboard::Request::toggle_headless) {
+            clear_bench_job(kBenchJob);
             models.settings = dash->settings();
             save_settings(kSettings.c_str(), models.settings);
             web_dash.set_settings(models.settings);
@@ -1760,6 +1917,7 @@ int main(int, char **) {
                             models.rescan(stats, ui_ok && !screen_is_black);
                         }
                         if (headless_changed || ports_changed) {
+                            clear_bench_job(kBenchJob);
                             manual_screen_sleep = false;
                             screen_is_black = false;
                             std::ofstream(kChoice) << (models.running.empty() ? std::string("none") : models.running) << "\n";
@@ -1817,6 +1975,7 @@ int main(int, char **) {
                     models.rescan(stats, false);
                     break;
                 case WebCommand::Kind::restart:
+                    clear_bench_job(kBenchJob);
                     std::ofstream(kChoice) << (models.running.empty() ? std::string("none") : models.running) << "\n";
                     if (dash) {
                         dash->set_busy("Restarting PS5LM Strata", "Reloading the title cleanly");
@@ -1824,8 +1983,10 @@ int main(int, char **) {
                     restart_at = n + (ui_ok ? 3 : 1);
                     break;
                 case WebCommand::Kind::quit:
+                    clear_bench_job(kBenchJob);
                     std::printf("ps5lm-app: quit requested via web dashboard\n");
                     std::fflush(nullptr);
+                    bench.stop();
                     web_dash.stop();
                     models.stop();
                     sceSystemServiceLoadExec("exit", nullptr);
@@ -1844,6 +2005,23 @@ int main(int, char **) {
                     break;
                 case WebCommand::Kind::bench_dl:
                     std::thread(probe_bench_dl, wcmd.text).detach();
+                    break;
+                case WebCommand::Kind::bench_start:
+                    if (req.kind == Dashboard::Request::none) {
+                        req.kind  = Dashboard::Request::bench_start;
+                        req.path  = wcmd.text;
+                        req.extra = wcmd.text2;
+                    }
+                    break;
+                case WebCommand::Kind::bench_cancel:
+                    if (req.kind == Dashboard::Request::none) {
+                        req = { Dashboard::Request::bench_cancel, "" };
+                    }
+                    break;
+                case WebCommand::Kind::bench_clear:
+                    if (req.kind == Dashboard::Request::none) {
+                        req = { Dashboard::Request::bench_clear, "" };
+                    }
                     break;
                 default:
                     break;
@@ -1872,6 +2050,7 @@ int main(int, char **) {
                 const std::string dir = req.path.empty() ? models.settings.download_dir : req.path;
                 if (market.jobs(req.repo, req.file, dir, &jlist) &&
                     market.enqueue_all(jlist, free_gib(dir))) {
+                    clear_bench_job(kBenchJob);
                     std::ofstream(kChoice) << "none\n";
                     std::printf("ps5lm-app: restarting to download %s/%s without a model\n", jlist[0].repo.c_str(), jlist[0].file.c_str());
                     if (dash) {
@@ -1946,7 +2125,98 @@ int main(int, char **) {
             web_dash.stop();
             sceSystemServiceLoadExec("exit", nullptr);
         }
+        if (req.kind == Dashboard::Request::bench_cancel) {
+            bench.cancel();
+            clear_bench_job(kBenchJob);
+            bench_job = {};
+        } else if (req.kind == Dashboard::Request::bench_clear) {
+            bench.clear_results();
+        } else if (req.kind == Dashboard::Request::bench_start) {
+            if (!bench.snapshot().running && !bench_job.active) {
+                const std::string target_model = req.path;
+                const std::string scope = req.extra.empty() ? std::string("all") : req.extra;
+                const ModelInfo info = read_model_info(target_model);
+                if (!info.ok) {
+                    bench.set_idle_message("failed", "Cannot read model: " + info.error, info.error);
+                } else {
+                    std::vector<uint32_t> tiers;
+                    bool quick_prompt = false;
+                    std::string mode = "all";
+                    if (scope == "quick") {
+                        mode = "quick";
+                        quick_prompt = true;
+                        if (models.running == target_model && live.state == ServerState::ready && live.ctx > 0) {
+                            tiers.push_back(live.ctx);
+                        } else {
+                            const Plan p = plan_model(info, models.budget_gib, models.settings.ctx_cap,
+                                                      models.kv_force(), g_active_api_port);
+                            if (p.fits) {
+                                tiers.push_back(p.ctx);
+                            }
+                        }
+                    } else if (scope == "all") {
+                        mode = "all";
+                        for (const auto & cp : plan_model_contexts(info, models.budget_gib, models.kv_force(), g_active_api_port)) {
+                            tiers.push_back(cp.ctx);
+                        }
+                    } else {
+                        mode = "single";
+                        const long parsed = std::strtol(scope.c_str(), nullptr, 10);
+                        if (parsed >= 1024 && parsed <= 1048576) {
+                            const Plan p = plan_model(info, models.budget_gib, static_cast<uint32_t>(parsed),
+                                                      models.kv_force(), g_active_api_port);
+                            if (p.fits && p.ctx == static_cast<uint32_t>(parsed)) {
+                                tiers.push_back(p.ctx);
+                            }
+                        }
+                    }
+                    if (tiers.empty()) {
+                        bench.set_idle_message("failed", "No fitting context size for this model", "No fitting context size");
+                    } else {
+                        BenchJob nj;
+                        nj.active       = true;
+                        nj.loading_started = false;
+                        nj.quick_prompt = quick_prompt;
+                        nj.run_id       = bench_make_id("run");
+                        nj.model_path   = target_model;
+                        nj.model_label  = base_name(target_model);
+                        nj.mode         = mode;
+                        nj.tiers        = std::move(tiers);
+                        nj.index        = 0;
+
+                        if (models.running == target_model && live.state == ServerState::ready &&
+                            live.ctx == nj.tiers[0]) {
+                            bench_job = nj;
+                            bench_model_size_gib = models.running_size_gib > 0.0
+                                                       ? models.running_size_gib
+                                                       : (info.file_bytes / 1073741824.0);
+                            bench_use_mtp    = models.running_use_mtp;
+                            bench_loaded_ctx = live.ctx;
+                            bench_loaded_kv  = live.kv_type;
+                            if (bench_job.tiers.size() > 1) {
+                                save_bench_job(kBenchJob, bench_job);
+                            }
+                            bench_tier_started = bench.start_tier(bench_job, live, bench_model_size_gib, bench_use_mtp);
+                            std::printf("ps5lm-app: benchmark fast-start in-place: %s (%uk %s)\n",
+                                        bench_job.model_label.c_str(), live.ctx / 1024, live.kv_type.c_str());
+                        } else {
+                            save_bench_job(kBenchJob, nj);
+                            std::printf("ps5lm-app: benchmark queued (%zu tiers), restarting to load %s at %uk\n",
+                                        nj.tiers.size(), nj.model_label.c_str(), nj.tiers[0] / 1024);
+                            if (dash) {
+                                char msg[128];
+                                std::snprintf(msg, sizeof(msg), "Loading %s at %uk context (1/%zu)...",
+                                              nj.model_label.c_str(), nj.tiers[0] / 1024, nj.tiers.size());
+                                dash->set_busy("Starting benchmark", msg);
+                            }
+                            restart_at = n + (ui_ok ? 3 : 1);
+                        }
+                    }
+                }
+            }
+        }
         if (req.kind == Dashboard::Request::unload || req.kind == Dashboard::Request::load) {
+            clear_bench_job(kBenchJob);
             // Unloading in place leaves part of the model's GPU memory held
             // (about 5 GiB of a 6.8 GiB model, measured), so a model change
             // restarts the app: the system replaces the process (LoadExec on

@@ -75,7 +75,7 @@ jobs:
           (command -v magick || command -v convert)
           echo "VULKAN_SDK=${VULKAN_SDK:-unset}"
 
-      - name: Run host unit tests (model_plan_test, web_dashboard_test, updater_test, fast_http_test)
+      - name: Run host unit tests (model_plan_test, web_dashboard_test, updater_test, fast_http_test, bench_test)
         run: |
           clang++ -std=c++17 -O2 -Wall -Wextra \
             ps5/app/model_plan.cpp ps5/app/model_plan_test.cpp \
@@ -99,6 +99,11 @@ jobs:
             ps5/app/fast_http.cpp ps5/app/model_plan.cpp ps5/app/market.cpp ps5/app/fast_http_test.cpp "$RUNNER_TEMP/sha256.o" \
             -o "$RUNNER_TEMP/fast_http_test"
           "$RUNNER_TEMP/fast_http_test"
+          clang++ -std=c++20 -O2 -Wall -Wextra -pthread -DPS5LM_HOST_TEST \
+            -I third_party/llama.cpp/vendor -I ps5/app \
+            ps5/app/model_plan.cpp ps5/app/bench.cpp ps5/app/bench_test.cpp \
+            -o "$RUNNER_TEMP/bench_test"
+          "$RUNNER_TEMP/bench_test"
 
       - name: Record llama.cpp revision
         id: llama-meta

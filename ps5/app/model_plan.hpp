@@ -95,6 +95,12 @@ struct Plan {
 Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap = 65536, const char * kv_force = nullptr,
                 uint16_t api_port = 8081);
 
+// Returns all distinct fitting context tiers for `m` under `budget_gib` in
+// ascending order (4096, 8192, 16384, 32768, 65536, 131072), keeping only
+// tiers where plan_model() fits at that exact ctx.
+std::vector<Plan> plan_model_contexts(const ModelInfo & m, double budget_gib, const char * kv_force = nullptr,
+                                      uint16_t api_port = 8081);
+
 // Every .gguf in the given folders (not recursive), sorted by name. Split
 // files are listed by their first part only.
 std::vector<std::string> find_models(const std::vector<std::string> & dirs);

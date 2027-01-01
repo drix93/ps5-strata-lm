@@ -149,7 +149,8 @@ std::string build_state_json(const Live & live, const Settings & settings,
                              const std::string & io_note,
                              const std::string & debug_note,
                              int web_port, int api_port,
-                             const UpdateView & update) {
+                             const UpdateView & update,
+                             const BenchView & bench) {
     nlohmann::json drives = nlohmann::json::array();
     for (const auto & d : live.drives) {
         drives.push_back({
@@ -170,6 +171,18 @@ std::string build_state_json(const Live & live, const Settings & settings,
 
     nlohmann::json models = nlohmann::json::array();
     for (const auto & m : live.models) {
+        nlohmann::json cplans = nlohmann::json::array();
+        for (const auto & cp : m.ctx_plans) {
+            cplans.push_back({
+                { "ctx", cp.ctx },
+                { "kv_type", cp.kv_type },
+                { "strata_moe", cp.strata_moe },
+                { "moe_cache_gib", cp.moe_cache_gib },
+                { "moe_cache_pct", cp.moe_cache_pct },
+                { "use_mtp", cp.use_mtp },
+                { "why", cp.why },
+            });
+        }
         models.push_back({
             { "file", m.file },
             { "label", m.label },
@@ -180,6 +193,53 @@ std::string build_state_json(const Live & live, const Settings & settings,
             { "fits", m.fits },
             { "current", m.current },
             { "drive", m.drive },
+            { "ctx_plans", cplans },
+        });
+    }
+
+    nlohmann::json bench_results = nlohmann::json::array();
+    for (const auto & r : bench.results) {
+        bench_results.push_back({
+            { "id", r.id },
+            { "timestamp", r.timestamp },
+            { "run_id", r.run_id },
+            { "app_version", r.app_version },
+            { "model_file", r.model_file },
+            { "model_label", r.model_label },
+            { "model_arch", r.model_arch },
+            { "preset", r.preset },
+            { "model_size_gib", r.model_size_gib },
+            { "status", r.status },
+            { "error", r.error },
+            { "ctx", r.ctx },
+            { "kv_type", r.kv_type },
+            { "kv_gib", r.kv_gib },
+            { "free_gib", r.free_gib },
+            { "moe_cache_gib", r.moe_cache_gib },
+            { "moe_cache_pct", r.moe_cache_pct },
+            { "strata_moe", r.strata_moe },
+            { "use_mtp", r.use_mtp },
+            { "headless", r.headless },
+            { "quick_prompt", r.quick_prompt },
+            { "prompt_target_tokens", r.prompt_target_tokens },
+            { "prompt_n", r.prompt_n },
+            { "predicted_n", r.predicted_n },
+            { "prompt_tps", r.prompt_tps },
+            { "gen_tps", r.gen_tps },
+            { "ttft_s", r.ttft_s },
+            { "total_s", r.total_s },
+            { "draft_n", r.draft_n },
+            { "draft_n_accepted", r.draft_n_accepted },
+            { "mtp_accept_pct", r.mtp_accept_pct },
+            { "moe_hits", r.moe_hits },
+            { "moe_misses", r.moe_misses },
+            { "moe_hit_rate", r.moe_hit_rate },
+            { "avg_watts", r.avg_watts },
+            { "peak_watts", r.peak_watts },
+            { "joules_per_tok", r.joules_per_tok },
+            { "peak_soc_c", r.peak_soc_c },
+            { "peak_cpu_c", r.peak_cpu_c },
+            { "peak_fan_pct", r.peak_fan_pct },
         });
     }
 
@@ -244,6 +304,25 @@ std::string build_state_json(const Live & live, const Settings & settings,
         { "models", models },
         { "io_probe_note", io_note },
         { "debug_note", debug_note },
+        { "bench", {
+            { "running", bench.running },
+            { "cancelling", bench.cancelling },
+            { "phase", bench.phase },
+            { "model_file", bench.model_file },
+            { "model_label", bench.model_label },
+            { "kv_type", bench.kv_type },
+            { "status", bench.status },
+            { "error", bench.error },
+            { "tier_index", bench.tier_index },
+            { "tier_count", bench.tier_count },
+            { "current_ctx", bench.current_ctx },
+            { "prompt_target_tokens", bench.prompt_target_tokens },
+            { "tokens_done", bench.tokens_done },
+            { "tokens_target", bench.tokens_target },
+            { "live_tps", bench.live_tps },
+            { "elapsed_s", bench.elapsed_s },
+            { "results", bench_results },
+        } },
         { "update", {
             { "state", update_state_name(update.state) },
             { "current_version", update.current_version.empty() ? std::string(PS5LM_VERSION) : update.current_version },
@@ -330,6 +409,11 @@ void WebDashboard::set_notes(const std::string & io_note, const std::string & de
 void WebDashboard::set_update(const UpdateView & u) {
     std::lock_guard<std::mutex> lock(state_mu_);
     update_ = u;
+}
+
+void WebDashboard::set_bench(const BenchView & b) {
+    std::lock_guard<std::mutex> lock(state_mu_);
+    bench_ = b;
 }
 
 void WebDashboard::push_command(WebCommand cmd) {
@@ -481,6 +565,7 @@ void WebDashboard::handle_client(int fd) {
         WebDisplayState d;
         std::string io_note, dbg_note;
         UpdateView upd;
+        BenchView bv;
         {
             std::lock_guard<std::mutex> lock(state_mu_);
             s        = settings_;
@@ -488,8 +573,9 @@ void WebDashboard::handle_client(int fd) {
             io_note  = io_note_;
             dbg_note = debug_note_;
             upd      = update_;
+            bv       = bench_;
         }
-        send_json(fd, 200, "OK", build_state_json(live, s, d, io_note, dbg_note, port_, api_port_, upd));
+        send_json(fd, 200, "OK", build_state_json(live, s, d, io_note, dbg_note, port_, api_port_, upd, bv));
         return;
     }
 
@@ -584,6 +670,18 @@ void WebDashboard::handle_client(int fd) {
         } else if (action == "bench_dl") {
             cmd.kind = WebCommand::Kind::bench_dl;
             cmd.text = j.value("url", std::string());
+        } else if (action == "bench_start") {
+            if (!j.contains("file") || !j["file"].is_string() || j["file"].get<std::string>().empty()) {
+                send_json(fd, 400, "Bad Request", R"({"ok":false,"error":"missing file"})");
+                return;
+            }
+            cmd.kind  = WebCommand::Kind::bench_start;
+            cmd.text  = j["file"].get<std::string>();
+            cmd.text2 = j.value("scope", std::string("all"));
+        } else if (action == "bench_cancel") {
+            cmd.kind = WebCommand::Kind::bench_cancel;
+        } else if (action == "bench_clear") {
+            cmd.kind = WebCommand::Kind::bench_clear;
         } else {
             send_json(fd, 400, "Bad Request", R"({"ok":false,"error":"unknown action"})");
             return;

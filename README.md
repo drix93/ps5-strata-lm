@@ -89,6 +89,7 @@ Identical hardware, models, and deterministic streaming prompts (`short_code`: ~
 - **Native Dual-Source In-App Auto-Updater:** checks `/data/ps5-drive/PPSA99582` (offline) and **GitHub Releases** (`update-manifest.json`) immediately on boot (plus a +12 s retry, 60 s local poll, and 15 min remote poll). When a newer version is found, the **Settings** tab, **Updates** rail item, and **Install update & restart** row pulse in emerald-teal. Verifies fSELF magic (`0x1D3D154F`) and SHA-256, updates `eboot.bin`, `param.json`, and `payloads/ps5-exporter.elf` atomically in-place (**no uninstall, no reboot**), and restarts cleanly preserving your loaded model.
 - **FW `14.42` Hardware Telemetry (`ps5-exporter v0.3.2`):** upstream release binaries stopped at FW `13.60` (`-ENOSYS` before `main()`). CI compiles unmodified `Marice/ps5-exporter` `v0.3.2` against `ps5-payload-dev/sdk` (`ca939c8d`, FW `14.42` offsets) and bundles it into `payloads/ps5-exporter.elf`, unlocking Power, Thermals, Fan, CPU Clock, and real storage space automatically on port `9100`.
 - **Model Library, Get Models (Auto Fit Badges), Fast Downloads & Logs:** browse `.gguf` files on internal storage, M.2, or USB; recursively search Hugging Face GGUF repos (including subdirectory quants and multi-part splits) with automatic **`FITS GPU` / `STRATA NVME` / `WON'T FIT`** badges; download over **12 parallel keep-alive mbedTLS 3.6.7** connections with `.pieces` bitmap resume and SHA-256 verification; and read scrollable `app.log`/`llama.log` with errors-only filter.
+- **In-App Model Benchmark:** press **Square** on any fitting model in the **Model Library**, open **Settings > Model > Model benchmark**, or use the **Benchmarks** tab on the Remote Pulse Web Dashboard to run deterministic `/completion` probes (16-tok warmup + 128-tok timed decode) across every fitting context tier (`4k`–`128k`) or a quick single-tier run. Captures prefill/decode tok/s, TTFT, MTP acceptance %, Strata MoE hit rate, SoC watts, `J/tok`, and peak temperatures; persists results to `/data/PS5LM/benchmarks.json` and `/data/ps5-drive/benchmarks.txt`.
 - **NVMe I/O Probe:** built-in **Settings > App > NVMe I/O probe** measures random `0.5–2 MiB` read throughput and writes `/data/ps5-drive/ioprobe-results.txt`.
 
 <p align="center">
@@ -131,7 +132,7 @@ A jailbroken PS5 (tested on **CFI-1015A, FW `14.42`**), with:
 | Everywhere | Options | sleep TV screen (or wake TV / exit Headless Boot) |
 | Dashboard | D-pad, Cross | move between tiles, expand USAGE / POWER / MODEL details |
 | Dashboard (Model) | Triangle | open Model Library |
-| Library | Cross | load / unload model under cursor (restarts app cleanly) |
+| Library | Cross, Square | load / unload model, benchmark model across fitting context sizes |
 | Get models | L2 / R2, Square, Cross | switch search chip, check fit, open repo / download |
 | Downloads | Cross, Square | pause/resume, cancel (twice) / clear finished |
 | Logs | Square, Triangle, Cross | switch `app.log`/`llama.log`, errors only, jump to newest |

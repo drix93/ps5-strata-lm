@@ -117,6 +117,7 @@ cxx -std=c++20 -fexceptions -fcxx-exceptions -frtti -I "$headers/include" -I "$l
 cxx -fexceptions -fcxx-exceptions -c "$root/ps5/app/model_plan.cpp" -o "$obj/model_plan.o"
 cxx -std=c++20 -fexceptions -fcxx-exceptions -I "$llama/vendor" -c "$root/ps5/app/settings.cpp" -o "$obj/settings.o"
 cxx -std=c++20 -fexceptions -fcxx-exceptions -I "$llama/vendor" -I "$root/ps5/app" -c "$root/ps5/app/web_dashboard.cpp" -o "$obj/web_dashboard.o"
+cxx -std=c++20 -fexceptions -fcxx-exceptions -I "$llama/vendor" -I "$root/ps5/app" -c "$root/ps5/app/bench.cpp" -o "$obj/bench.o"
 cxx -std=c++20 -fexceptions -fcxx-exceptions -I "$llama/vendor" -I "$llama/vendor/hash" -I "$root/ps5/app" -c "$root/ps5/app/updater.cpp" -o "$obj/updater.o"
 cxx -std=c++20 -fexceptions -fcxx-exceptions -c "$root/ps5/app/fetch.cpp" -o "$obj/fetch.o"
 cxx -std=c++20 -fexceptions -fcxx-exceptions -DPS5LM_USE_MBEDTLS=1 -I "$mbedtls_app/include" -I "$gen" -c "$root/ps5/app/fast_http.cpp" -o "$obj/fast_http.o"
@@ -273,7 +274,7 @@ PYEOF
 "$sdk/bin/prospero-lld" "${radv_linker_script[@]}" -T "$out/radv-weak-null.ld" --eh-frame-hdr "${radv_link_flags[@]}" \
     --version-script "$vk/tooling/native/app-symbols.map" --exclude-libs=ALL \
     -e _start -o "$out/llvm-pie.elf" \
-    "$obj/app_crt.o" "$obj/app_cpp_runtime.o" "$obj/main.o" "$obj/display.o" "$obj/model_plan.o" "$obj/settings.o" "$obj/fetch.o" "$obj/fast_http.o" "$obj/market.o" "$obj/sha256.o" "$obj/dashboard.o" "$obj/stats.o" "$obj/web_dashboard.o" "$obj/updater.o" \
+    "$obj/app_crt.o" "$obj/app_cpp_runtime.o" "$obj/main.o" "$obj/display.o" "$obj/model_plan.o" "$obj/settings.o" "$obj/fetch.o" "$obj/fast_http.o" "$obj/market.o" "$obj/sha256.o" "$obj/dashboard.o" "$obj/stats.o" "$obj/web_dashboard.o" "$obj/bench.o" "$obj/updater.o" \
     --start-group "${libs[@]}" "$obj/libps5lm_kit.a" \
     "$mbedtls_app/lib/libmbedtls.a" "$mbedtls_app/lib/libmbedx509.a" "$mbedtls_app/lib/libmbedcrypto.a" \
     "$mbedtls_app/lib/libeverest.a" "$mbedtls_app/lib/libp256m.a" \

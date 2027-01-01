@@ -120,6 +120,22 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
     border-color: var(--brand); background: rgba(56,217,169,.20); color: #eafff8; font-weight: 600;
     animation: updatePulse 1.8s ease-in-out infinite;
   }
+  .bench-table-wrap { overflow-x: auto; margin-top: 10px; }
+  table.bench-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
+  table.bench-tbl th {
+    text-align: left; font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase;
+    color: var(--muted); padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap;
+  }
+  table.bench-tbl th.num, table.bench-tbl td.num { text-align: right; }
+  table.bench-tbl td { padding: 9px 10px; border-bottom: 1px solid rgba(233,238,252,.06); white-space: nowrap; }
+  table.bench-tbl tr.fail td { color: var(--rose); }
+  table.bench-tbl tr.hl { background: rgba(56,217,169,.07); }
+  .tier-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .tier-pill {
+    font-size: 11px; padding: 3px 9px; border-radius: 999px;
+    background: rgba(56,217,169,.09); border: 1px solid rgba(56,217,169,.28); color: var(--ink);
+  }
+  .tier-pill.strata { border-color: rgba(79,224,255,.35); background: rgba(79,224,255,.09); }
 
   .toast {
     position: fixed; right: 20px; bottom: 20px; z-index: 50; max-width: 380px;
@@ -300,6 +316,7 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
     <nav class="tabs" aria-label="Views">
       <button class="tab active" data-tab="dash">Dashboard</button>
       <button class="tab" data-tab="models">Models</button>
+      <button class="tab" data-tab="bench" id="tabBench">Benchmarks</button>
       <button class="tab" data-tab="settings" id="tabSettings">Settings</button>
       <button class="tab" data-tab="logs">Logs</button>
     </nav>
@@ -439,6 +456,82 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
         <button class="btn normal" id="btnRescan">Rescan</button>
       </div>
       <div id="modelsList"></div>
+    </div>
+  </section>
+
+  <!-- BENCHMARKS -->
+  <section class="view" id="view-bench">
+    <div class="grid">
+      <article class="panel span-12">
+        <div class="panel-hdr">
+          <div>
+            <div class="lbl c-brand">In-App Model Benchmark</div>
+            <div class="subline" style="margin-top:4px;">Runs deterministic loopback <code>/completion</code> probes (16-tok warmup + 128-tok timed decode) across fitting context sizes. Results save to <code>benchmarks.json</code> and <code>/data/ps5-drive/benchmarks.txt</code>.</div>
+          </div>
+          <span class="badge fit" id="benchStateBadge">IDLE</span>
+        </div>
+        <div id="benchControls" style="display:flex;flex-wrap:wrap;gap:12px 16px;align-items:flex-end;margin-top:8px;">
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted);min-width:260px;flex:1;">
+            <span>Model</span>
+            <select id="benchModelSel" style="max-width:none;width:100%;"></select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted);min-width:240px;">
+            <span>Context Scope</span>
+            <select id="benchScopeSel" style="max-width:none;width:100%;"></select>
+          </label>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button class="btn normal brand" id="btnBenchStart">Start Benchmark</button>
+            <button class="btn normal rose" id="btnBenchCancel" style="display:none;">Cancel</button>
+          </div>
+        </div>
+        <div class="tier-pills mono" id="benchTierPills"></div>
+        <div id="benchProgressBox" style="display:none;margin-top:14px;padding:12px 14px;border-radius:14px;background:rgba(5,7,15,.48);border:1px solid rgba(56,217,169,.32);">
+          <div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;">
+            <strong id="benchProgTitle" style="font-size:14px;">Benchmark running</strong>
+            <span class="mono subline" id="benchProgMeta">&mdash;</span>
+          </div>
+          <div class="subline" id="benchProgStatus" style="margin-top:4px;color:var(--cyan);">&mdash;</div>
+          <div class="bar-track" style="height:10px;margin-top:8px;"><div class="bar-fill" id="benchProgBar" style="width:0%;background:var(--brand);"></div></div>
+        </div>
+      </article>
+
+      <article class="panel span-12">
+        <div class="panel-hdr" style="flex-wrap:wrap;gap:10px;">
+          <div>
+            <div class="lbl c-cyan">Saved Results</div>
+            <div class="faintline" id="benchCountLine">0 runs saved</div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+            <select id="benchFilterSel" style="max-width:240px;">
+              <option value="">All models</option>
+            </select>
+            <button class="btn normal" id="btnBenchCopyMd">Copy Markdown</button>
+            <button class="btn normal" id="btnBenchDlJson">Download JSON</button>
+            <button class="btn normal rose" id="btnBenchClear">Clear History</button>
+          </div>
+        </div>
+        <div class="bench-table-wrap">
+          <table class="bench-tbl mono">
+            <thead>
+              <tr>
+                <th>Model</th>
+                <th>Ctx / KV</th>
+                <th class="num">Prompt</th>
+                <th class="num">Prefill</th>
+                <th class="num">Decode</th>
+                <th class="num">TTFT</th>
+                <th class="num">Power / J/tok</th>
+                <th class="num">Temp</th>
+                <th>Strata / MTP</th>
+                <th>Time</th>
+              </tr>
+            </thead>
+            <tbody id="benchTbody">
+              <tr><td colspan="10" style="color:var(--faint);text-align:center;padding:24px;">No saved benchmark runs yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
     </div>
   </section>
 
@@ -666,6 +759,8 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
   var logAuto = true;
   var rawLogLines = [];
   var settingsDirty = false;
+  var benchSelDirty = false;
+  var benchSelectedModel = '';
   var showIp = false;
   var toastTimer = null;
 
@@ -792,6 +887,9 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
     var upd = d.update || {};
     var tabS = $('tabSettings');
     if (tabS) tabS.classList.toggle('has-update', !!upd.available);
+    var bv = d.bench || {};
+    var tabB = $('tabBench');
+    if (tabB) tabB.classList.toggle('has-update', !!bv.running);
     var bScr = $('btnScreen');
     if (!disp.ui_available || disp.headless) {
       bScr.textContent = 'Headless';
@@ -828,7 +926,8 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
     } else {
       $('loadBox').style.display = 'none';
       $('spkGen').style.display = 'block';
-      if (!serving) $('genSub').textContent = 'Not serving';
+      if (bv.running) $('genSub').textContent = 'Benchmark ' + ((bv.tier_index || 0) + 1) + '/' + Math.max(1, bv.tier_count || 1) + ' \u00b7 ' + Math.round((bv.current_ctx || 0) / 1024) + 'k \u00b7 ' + (bv.phase || 'running');
+      else if (!serving) $('genSub').textContent = 'Not serving';
       else if (d.state === 'generating') $('genSub').textContent = 'Generating now';
       else if (cnt === 0) $('genSub').textContent = 'Waiting for the first prompt';
       else $('genSub').textContent = 'Idle, ' + (d.tokens || 0) + ' tokens so far';
@@ -981,6 +1080,7 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
         '</div>' +
         '<div class="model-right">' +
           '<span class="mono" style="font-size:13px;">' + fmt(m.size_gib, 1) + ' GiB</span>' +
+          (m.fits ? '<button class="btn normal brand" data-bench="' + esc(m.file) + '">Benchmark</button>' : '') +
           (m.current
             ? '<span class="badge loaded">Loaded</span><button class="btn normal rose" data-unload="' + esc(m.file) + '">Unload</button>'
             : m.fits
@@ -990,6 +1090,12 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
     }
     var box = $('modelsList');
     box.innerHTML = html;
+    box.querySelectorAll('[data-bench]').forEach(function (btn) {
+      btn.onclick = function () {
+        benchSelectedModel = btn.getAttribute('data-bench') || '';
+        document.querySelector('.tab[data-tab="bench"]').click();
+      };
+    });
     box.querySelectorAll('[data-load]').forEach(function (btn) {
       btn.onclick = function () {
         var f = btn.getAttribute('data-load');
@@ -1116,6 +1222,134 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
       }).catch(function () {});
   }
 
+  function rebuildBenchScope(models, modelFile) {
+    var scopeSel = $('benchScopeSel');
+    var prev = scopeSel.value || 'all';
+    var chosen = null;
+    for (var i = 0; i < models.length; i++) {
+      if (models[i].file === modelFile) { chosen = models[i]; break; }
+    }
+    var plans = (chosen && chosen.ctx_plans) ? chosen.ctx_plans : [];
+    var opts = '<option value="all">All fitting contexts' + (plans.length ? (' (' + Math.round(plans[0].ctx / 1024) + 'k\u2192' + Math.round(plans[plans.length - 1].ctx / 1024) + 'k \u00b7 ' + plans.length + ' runs)') : '') + '</option>';
+    opts += '<option value="quick">Quick (current ctx, 512 tok prompt)</option>';
+    for (var j = 0; j < plans.length; j++) {
+      var cp = plans[j];
+      opts += '<option value="' + cp.ctx + '">' + Math.round(cp.ctx / 1024) + 'k (' + esc(cp.kv_type) + (cp.strata_moe ? ', Strata' : '') + ')</option>';
+    }
+    scopeSel.innerHTML = opts;
+    if (scopeSel.querySelector('option[value="' + prev.replace(/"/g, '') + '"]')) {
+      scopeSel.value = prev;
+    }
+    var pills = '';
+    for (var k = 0; k < plans.length; k++) {
+      var p = plans[k];
+      pills += '<span class="tier-pill' + (p.strata_moe ? ' strata' : '') + '">' +
+        Math.round(p.ctx / 1024) + 'k ' + esc(p.kv_type) +
+        (p.strata_moe ? (' \u00b7 Strata ' + fmt(p.moe_cache_gib, 1) + 'G') : (p.use_mtp ? ' \u00b7 MTP' : '')) +
+        '</span>';
+    }
+    $('benchTierPills').innerHTML = pills;
+  }
+
+  function renderBench(d) {
+    var bv = d.bench || {};
+    var models = (d.models || []).filter(function (m) { return !!m.fits; });
+    var running = !!bv.running;
+
+    var badge = $('benchStateBadge');
+    badge.textContent = running ? (bv.phase || 'running').toUpperCase() : ((bv.phase === 'failed') ? 'FAILED' : (bv.phase === 'done' ? 'DONE' : 'IDLE'));
+    badge.className = 'badge ' + (running ? 'loaded' : (bv.phase === 'failed' ? 'big' : 'fit'));
+    $('btnBenchStart').style.display = running ? 'none' : 'inline-flex';
+    $('btnBenchStart').disabled = !models.length;
+    $('btnBenchCancel').style.display = running ? 'inline-flex' : 'none';
+    $('benchModelSel').disabled = running || !models.length;
+    $('benchScopeSel').disabled = running || !models.length;
+
+    if (!benchSelDirty) {
+      var ms = $('benchModelSel');
+      var curVal = benchSelectedModel || ms.value || '';
+      var mOpts = '';
+      var found = false;
+      for (var i = 0; i < models.length; i++) {
+        if (models[i].file === curVal) found = true;
+        mOpts += '<option value="' + esc(models[i].file) + '">' + esc(models[i].label) + ' (' + esc(models[i].drive) + ', ' + fmt(models[i].size_gib, 1) + ' GiB)</option>';
+      }
+      if (!found && models.length) {
+        var loaded = models.filter(function (m) { return m.current; })[0];
+        curVal = loaded ? loaded.file : models[0].file;
+      }
+      ms.innerHTML = mOpts || '<option value="">No fitting models</option>';
+      if (curVal) ms.value = curVal;
+      benchSelectedModel = ms.value || '';
+      rebuildBenchScope(models, benchSelectedModel);
+    }
+
+    var pbox = $('benchProgressBox');
+    if (running) {
+      pbox.style.display = 'block';
+      $('benchProgTitle').textContent = (bv.model_label || 'Model') + ' \u2014 Step ' + ((bv.tier_index || 0) + 1) + ' / ' + Math.max(1, bv.tier_count || 1);
+      $('benchProgMeta').textContent = Math.round((bv.current_ctx || 0) / 1024) + 'k ' + (bv.kv_type || '') + ' \u00b7 ' + fmt(bv.elapsed_s || 0, 0) + ' s';
+      var stLine = bv.status || bv.phase || 'Running\u2026';
+      if (bv.phase === 'generating' && (bv.tokens_target || 0) > 0) {
+        stLine = 'Generating ' + (bv.tokens_done || 0) + ' / ' + bv.tokens_target + ' tok \u00b7 ' + fmt(bv.live_tps || 0, 1) + ' tok/s';
+      }
+      $('benchProgStatus').textContent = stLine;
+      var tSpan = (bv.tier_count || 1) > 0 ? (100 / Math.max(1, bv.tier_count || 1)) : 100;
+      var within = bv.phase === 'warming' ? 0.25 : bv.phase === 'prefilling' ? 0.45 : bv.phase === 'generating' ? (0.5 + 0.48 * Math.min(1, (bv.tokens_done || 0) / Math.max(1, bv.tokens_target || 128))) : 0.1;
+      $('benchProgBar').style.width = Math.min(100, (bv.tier_index || 0) * tSpan + within * tSpan).toFixed(1) + '%';
+    } else {
+      pbox.style.display = 'none';
+    }
+
+    var results = bv.results || [];
+    var fSel = $('benchFilterSel');
+    var fPrev = fSel.value || '';
+    var seen = {};
+    var fOpts = '<option value="">All models</option>';
+    for (var ri = 0; ri < results.length; ri++) {
+      var mf = results[ri].model_file || '';
+      if (mf && !seen[mf]) {
+        seen[mf] = true;
+        fOpts += '<option value="' + esc(mf) + '">' + esc(results[ri].model_label || mf) + '</option>';
+      }
+    }
+    fSel.innerHTML = fOpts;
+    if (fSel.querySelector('option[value="' + fPrev.replace(/"/g, '') + '"]')) fSel.value = fPrev;
+    var activeFilter = fSel.value || '';
+
+    var filtered = results.filter(function (r) { return !activeFilter || r.model_file === activeFilter; });
+    $('benchCountLine').textContent = filtered.length + ' of ' + results.length + ' saved run' + (results.length === 1 ? '' : 's');
+    var tbody = $('benchTbody');
+    if (!filtered.length) {
+      tbody.innerHTML = '<tr><td colspan="10" style="color:var(--faint);text-align:center;padding:24px;">No saved benchmark runs yet. Pick a model and click Start Benchmark.</td></tr>';
+      return;
+    }
+    var rows = '';
+    for (var k = 0; k < filtered.length; k++) {
+      var r = filtered[k];
+      var ok = r.status === 'ok';
+      var cls = (ok ? '' : 'fail ') + (benchSelectedModel && r.model_file === benchSelectedModel ? 'hl' : '');
+      var extra = r.strata_moe
+        ? ('Strata ' + fmt(r.moe_cache_gib, 1) + 'G' + (r.moe_hit_rate >= 0 ? (' \u00b7 ' + fmt(r.moe_hit_rate, 0) + '%h') : ''))
+        : (r.use_mtp ? ('MTP' + (r.mtp_accept_pct >= 0 ? (' ' + fmt(r.mtp_accept_pct, 0) + '%') : '')) : 'GPU resident');
+      var pwr = r.avg_watts > 0 ? (fmt(r.avg_watts, 0) + 'W' + (r.joules_per_tok > 0 ? (' / ' + fmt(r.joules_per_tok, 2)) : '')) : '\u2014';
+      var tmp = r.peak_soc_c > -100 ? (fmt(r.peak_soc_c, 0) + '\u00b0C' + (r.peak_cpu_c > -100 ? (' / ' + fmt(r.peak_cpu_c, 0) + '\u00b0') : '')) : '\u2014';
+      rows += '<tr class="' + cls + '">' +
+        '<td title="' + esc(r.model_file || '') + '">' + esc(r.model_label || '') + '</td>' +
+        '<td>' + Math.round((r.ctx || 0) / 1024) + 'k ' + esc(r.kv_type || '-') + (r.quick_prompt ? ' (Q)' : '') + '</td>' +
+        '<td class="num">' + (ok ? (r.prompt_n || 0) : '\u2014') + '</td>' +
+        '<td class="num" style="color:' + (ok ? 'var(--cyan)' : '') + '">' + (ok ? (fmt(r.prompt_tps, 1) + ' t/s') : esc(r.status || 'failed')) + '</td>' +
+        '<td class="num" style="color:' + (ok ? 'var(--lime)' : '') + '">' + (ok ? (fmt(r.gen_tps, 2) + ' t/s') : esc(r.error || '')) + '</td>' +
+        '<td class="num">' + (ok ? (fmt(r.ttft_s, 2) + 's') : '\u2014') + '</td>' +
+        '<td class="num">' + pwr + '</td>' +
+        '<td class="num">' + tmp + '</td>' +
+        '<td>' + esc(extra) + '</td>' +
+        '<td style="color:var(--muted);">' + esc(String(r.timestamp || '').slice(5, 16)) + '</td>' +
+        '</tr>';
+    }
+    tbody.innerHTML = rows;
+  }
+
   function pollState() {
     if (document.visibilityState !== 'visible') return;
     fetch('/api/state')
@@ -1125,6 +1359,7 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
         $('footConn').textContent = 'Live \u00b7 ' + new Date().toLocaleTimeString();
         renderDashboard(d);
         if (activeTab === 'models') renderModels(d);
+        if (activeTab === 'bench') renderBench(d);
         if (activeTab === 'settings') renderSettings(d);
       }).catch(function () {
         $('footConn').textContent = 'Reconnecting\u2026';
@@ -1141,6 +1376,7 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
       document.querySelectorAll('.view').forEach(function (v) { v.classList.toggle('active', v.id === 'view-' + activeTab); });
       if (state) {
         if (activeTab === 'models') renderModels(state);
+        if (activeTab === 'bench') renderBench(state);
         if (activeTab === 'settings') renderSettings(state);
       }
       if (activeTab === 'logs') pollLogs();
@@ -1169,6 +1405,65 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
     if (confirm('Unload the active model and restart cleanly?')) postAction({ action: 'unload' }, 'Unloading model\u2026');
   };
   $('btnRescan').onclick = function () { postAction({ action: 'rescan' }, 'Rescanning model library\u2026'); };
+
+  // Benchmarks handlers
+  $('benchModelSel').onfocus = function () { benchSelDirty = true; };
+  $('benchModelSel').onblur = function () { benchSelDirty = false; };
+  $('benchModelSel').onchange = function () {
+    benchSelDirty = false;
+    benchSelectedModel = $('benchModelSel').value || '';
+    if (state) rebuildBenchScope((state.models || []).filter(function (m) { return !!m.fits; }), benchSelectedModel);
+  };
+  $('benchScopeSel').onfocus = function () { benchSelDirty = true; };
+  $('benchScopeSel').onblur = function () { benchSelDirty = false; };
+  $('benchScopeSel').onchange = function () { benchSelDirty = false; };
+  $('benchFilterSel').onchange = function () { if (state) renderBench(state); };
+  $('btnBenchStart').onclick = function () {
+    var file = $('benchModelSel').value || '';
+    var scope = $('benchScopeSel').value || 'all';
+    if (!file) return;
+    benchSelectedModel = file;
+    postAction({ action: 'bench_start', file: file, scope: scope }, 'Starting benchmark\u2026');
+  };
+  $('btnBenchCancel').onclick = function () {
+    postAction({ action: 'bench_cancel' }, 'Cancelling benchmark\u2026');
+  };
+  $('btnBenchClear').onclick = function () {
+    if (confirm('Clear all saved benchmark results?')) postAction({ action: 'bench_clear' }, 'Benchmark history cleared');
+  };
+  $('btnBenchCopyMd').onclick = function () {
+    var results = (state && state.bench && state.bench.results) || [];
+    if (!results.length) { toast('No benchmark results to copy', true); return; }
+    var md = '| Model | Ctx / KV | Prompt | Prefill | Decode | TTFT | Power / J/tok | SoC | Extra | Status |\n';
+    md += '|---|---|---:|---:|---:|---:|---:|---:|---|---|\n';
+    for (var i = 0; i < results.length; i++) {
+      var r = results[i];
+      var extra = r.strata_moe ? ('Strata ' + fmt(r.moe_cache_gib, 1) + 'G') : (r.use_mtp ? 'MTP' : 'GPU');
+      var pwr = r.avg_watts > 0 ? (fmt(r.avg_watts, 0) + 'W / ' + fmt(r.joules_per_tok, 2)) : '-';
+      var tmp = r.peak_soc_c > -100 ? (fmt(r.peak_soc_c, 0) + 'C') : '-';
+      md += '| ' + r.model_label + ' | ' + Math.round((r.ctx || 0) / 1024) + 'k ' + (r.kv_type || '-') + ' | ' +
+        (r.status === 'ok' ? r.prompt_n : '-') + ' | ' +
+        (r.status === 'ok' ? (fmt(r.prompt_tps, 1) + ' t/s') : '-') + ' | ' +
+        (r.status === 'ok' ? (fmt(r.gen_tps, 2) + ' t/s') : '-') + ' | ' +
+        (r.status === 'ok' ? (fmt(r.ttft_s, 2) + 's') : '-') + ' | ' + pwr + ' | ' + tmp + ' | ' + extra + ' | ' +
+        (r.status || 'ok') + ' |\n';
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(md).then(function () { toast('Copied Markdown table'); }, function () { toast('Clipboard failed', true); });
+    } else {
+      toast('Clipboard API unavailable', true);
+    }
+  };
+  $('btnBenchDlJson').onclick = function () {
+    var results = (state && state.bench && state.bench.results) || [];
+    var blob = new Blob([JSON.stringify(results, null, 2)], { type: 'application/json' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'ps5lm-benchmarks.json';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 100);
+  };
 
   // Settings handlers
   function bindSetting(id, fn) {

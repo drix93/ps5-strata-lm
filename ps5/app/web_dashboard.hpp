@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "bench.hpp"
 #include "settings.hpp"
 #include "stats.hpp"
 #include "updater.hpp"
@@ -42,9 +43,13 @@ struct WebCommand {
         press,
         screenshot,
         bench_dl,
+        bench_start,
+        bench_cancel,
+        bench_clear,
     } kind = Kind::none;
     bool        bool_val = false;
     std::string text;
+    std::string text2;
 };
 
 // Pure JSON builder (also exercised directly by host unit tests).
@@ -53,7 +58,8 @@ std::string build_state_json(const Live & live, const Settings & settings,
                              const std::string & io_note,
                              const std::string & debug_note,
                              int web_port, int api_port,
-                             const UpdateView & update = UpdateView{});
+                             const UpdateView & update = UpdateView{},
+                             const BenchView & bench = BenchView{});
 
 class WebDashboard {
   public:
@@ -75,6 +81,7 @@ class WebDashboard {
     void set_display_state(const WebDisplayState & disp);
     void set_notes(const std::string & io_note, const std::string & debug_note);
     void set_update(const UpdateView & u);
+    void set_bench(const BenchView & b);
     bool pop_command(WebCommand & out);
 
   private:
@@ -97,6 +104,7 @@ class WebDashboard {
     std::string            io_note_;
     std::string            debug_note_;
     UpdateView             update_;
+    BenchView              bench_;
 
     std::mutex             cmd_mu_;
     std::deque<WebCommand> cmds_;

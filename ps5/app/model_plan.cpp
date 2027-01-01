@@ -684,6 +684,22 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
     return p;
 }
 
+std::vector<Plan> plan_model_contexts(const ModelInfo & m, double budget_gib, const char * kv_force,
+                                      uint16_t api_port) {
+    std::vector<Plan> out;
+    if (!m.ok) {
+        return out;
+    }
+    static const uint32_t kTiers[] = { 4096, 8192, 16384, 32768, 65536, 131072 };
+    for (uint32_t tier : kTiers) {
+        Plan p = plan_model(m, budget_gib, tier, kv_force, api_port);
+        if (p.fits && p.ctx == tier) {
+            out.push_back(std::move(p));
+        }
+    }
+    return out;
+}
+
 std::vector<std::string> find_models(const std::vector<std::string> & dirs) {
     std::vector<std::string> out;
     for (const auto & d : dirs) {
