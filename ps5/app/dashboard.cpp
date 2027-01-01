@@ -257,10 +257,19 @@ void Dashboard::update(const hui::InputFrame & raw, float dt, ui::Feedback & fee
     page_age_ += dt;
 
     // L1/R1 change the page, unless an overlay has the focus.
-    const bool overlay = library_open_ || details_open_;
+    const bool overlay = library_open_ || details_open_ || ip_open_;
+    const bool modal = debug_confirm_ || klog_confirm_ || headless_confirm_ || update_confirm_ || market_confirm_ || market_space_;
     const int  step = input.is_pressed(Action::page_next) ? 1 : input.is_pressed(Action::page_prev) ? -1 : 0;
     if (storage_open_) {
         update_storage(input, feedback);
+    } else if (ip_open_) {
+        if (input.is_pressed(Action::touch) || input.is_pressed(Action::back) || input.is_pressed(Action::confirm)) {
+            ip_open_ = false;
+            feedback.play(hui::audio::Cue::back);
+        }
+    } else if (!modal && !overlay && input.is_pressed(Action::touch)) {
+        ip_open_ = true;
+        feedback.play(hui::audio::Cue::open);
     } else if (step != 0 && !overlay) {
         const int next = page_ + step;
         if (next >= 0 && next < kPages) {
@@ -301,6 +310,8 @@ void Dashboard::update(const hui::InputFrame & raw, float dt, ui::Feedback & fee
     library_.update(dt, 13.0f);
     details_.target = details_open_ ? 1.0f : 0.0f;
     details_.update(dt, 13.0f);
+    ip_panel_.target = ip_open_ ? 1.0f : 0.0f;
+    ip_panel_.update(dt, 13.0f);
     cursor_y_.target = (float) slot(library_cursor_);
     cursor_y_.update(dt, 20.0f);
     const Rect target = in_rows_ ? setting_rect(setting_row_) : rail_rect(setting_category_);
@@ -1246,8 +1257,17 @@ void Dashboard::draw_header(gfx::DrawList & list) const {
     const float y = 124 - 10.0f * (1.0f - in);
     float       w = ui::text(list, fonts_.display, "PS5LM", kGridX - 3, y, 56, kInk);
     w += ui::text(list, fonts_.display, " Strata", kGridX - 3 + w, y, 56, kBrand);
-    std::string sub = "v" PS5LM_VERSION "  \xC2\xB7  " + live_.address + "  \xC2\xB7  web :8082";
-    ui::text(list, fonts_.regular, sub, kGridX + w + 24, y, 24, kInk.with_alpha(kMuted));
+    const float ver_x = kGridX - 3 + w + 20.0f;
+    const float ver_w = ui::text(list, fonts_.regular, "v" PS5LM_VERSION, ver_x, y, 22, kInk.with_alpha(kMuted));
+    const float sep_x = ver_x + ver_w + 16.0f;
+    list.rounded_rect({ sep_x, y - 34.0f, 1.5f, 36.0f }, 0.75f, kInk.with_alpha(0.18f));
+    const size_t colon = live_.address.rfind(':');
+    const std::string api_port = (colon != std::string::npos && colon + 1 < live_.address.size())
+                                     ? live_.address.substr(colon)
+                                     : std::string(":8081");
+    const float port_x = sep_x + 16.0f;
+    ui::text(list, fonts_.mono, "API " + api_port, port_x, y - 21.0f, 18, kInk.with_alpha(kMuted));
+    ui::text(list, fonts_.mono, "Web :8082", port_x, y, 18, kInk.with_alpha(kFaint));
 
     const char * word  = state_word(live_.state);
     const Color  dot   = state_color(live_.state);
@@ -1488,6 +1508,63 @@ void Dashboard::draw_details(gfx::DrawList & list, std::uint32_t glass) const {
         const float y = panel.y + 256 + (float) (i % per_column) * 30.0f;
         ui::text(list, f.mono, f.mono.font->fit(lines[i], 18, col_w - 16), x, y, 18, kInk.with_alpha(0.9f));
     }
+    list.pop_opacity();
+}
+
+void Dashboard::draw_ip_overlay(gfx::DrawList & list, std::uint32_t glass) const {
+    const float t = ip_panel_.value;
+    if (t <= 0.01f) {
+        return;
+    }
+    const ui::Fonts & f = fonts_;
+    list.rounded_rect({ 0, 0, 1920, 1080 }, 0, kBlack.with_alpha(0.45f * t));
+    Rect panel{ 460.0f, 250.0f + 30.0f * (1.0f - t), 1000.0f, 560.0f };
+    list.push_opacity(t);
+    list.shadow({ panel.x, panel.y + 20, panel.w, panel.h }, 36, 50, kBlack.with_alpha(0.55f));
+    if (glass) {
+        list.glass(glass, panel, 36, Color::rgb(0xffffff));
+    }
+    draw_panel(list, panel, 36, 1.0f, kBrand);
+    caps(list, f, "NETWORK & ENDPOINTS", panel.x + 56, panel.y + 60, 20, kBrand);
+    ui::text(list, f.regular, "Connect from any browser, OpenCode, or DSH on the same network.",
+             panel.x + 56, panel.y + 96, 20, kInk.with_alpha(kMuted));
+
+    std::string host = live_.address;
+    std::string api_port_num = "8081";
+    const size_t colon = live_.address.rfind(':');
+    if (colon != std::string::npos) {
+        host = live_.address.substr(0, colon);
+        if (colon + 1 < live_.address.size()) {
+            api_port_num = live_.address.substr(colon + 1);
+        }
+    }
+    const bool connected = !host.empty() && host != "0.0.0.0";
+    if (!connected) {
+        host = "Not connected";
+    }
+
+    caps(list, f, "PS5 IP ADDRESS", panel.x + 56, panel.y + 154, 15, kInk.with_alpha(kMuted));
+    ui::text(list, f.mono, host, panel.x + 56, panel.y + 206, 44, kInk);
+    list.rounded_rect({ panel.x + 56, panel.y + 234, panel.w - 112, 1 }, 0, kInk.with_alpha(0.12f));
+
+    const struct {
+        const char * label;
+        std::string  url;
+        Color        color;
+    } endpoints[3] = {
+        { "OPENAI API", connected ? ("http://" + host + ":" + api_port_num + "/v1") : std::string(kDash), kCyan },
+        { "WEB CHAT", connected ? ("http://" + host + ":" + api_port_num + "/") : std::string(kDash), kLime },
+        { "REMOTE PULSE DASHBOARD", connected ? ("http://" + host + ":8082/") : std::string(kDash), kBrand },
+    };
+    for (int i = 0; i < 3; ++i) {
+        const Rect card{ panel.x + 56, panel.y + 258 + i * 76.0f, panel.w - 112, 64 };
+        list.rounded_rect(card, 14, kInk.with_alpha(0.04f));
+        caps(list, f, endpoints[i].label, card.x + 24, card.y + 39, 15, endpoints[i].color);
+        ui::text(list, f.mono, f.mono.font->fit(endpoints[i].url, 22, card.w - 340),
+                 card.x + card.w - 24, card.y + 40, 22, kInk, gfx::Align::right);
+    }
+    ui::text(list, f.regular, "Press Touchpad anytime to show or hide console addresses.",
+             panel.x + 56, panel.y + panel.h - 28, 18, kInk.with_alpha(kFaint));
     list.pop_opacity();
 }
 
@@ -2141,6 +2218,9 @@ void Dashboard::draw_hints(DashboardFrame & frame) const {
         const ui::Hint hints[] = { { ui::Button::triangle, "Library" }, { ui::Button::circle, "Back" } };
         const bool model = detail_tile_ == kModel;
         ui::draw_hints(frame.overlay, fonts_, style, model ? hints : hints + 1, model ? 2 : 1, kGridX + kGridW, true);
+    } else if (ip_panel_.value > 0.5f) {
+        const ui::Hint hints[] = { { ui::Button::touchpad, "Hide IP" }, { ui::Button::circle, "Back" } };
+        ui::draw_hints(frame.overlay, fonts_, style, hints, 2, kGridX + kGridW, true);
     } else if (page_ == 1) {
         const Setting row_id = kCategories[setting_category_].rows[setting_row_].id;
         const bool action = row_id == Setting::clear_scratch || row_id == Setting::debug_report ||
@@ -2148,8 +2228,8 @@ void Dashboard::draw_hints(DashboardFrame & frame) const {
                             row_id == Setting::check_update || row_id == Setting::install_update;
         const bool toggle = in_rows_ && (is_toggle(row_id) || action);
         if (!in_rows_) {
-            const ui::Hint hints[] = { { ui::Button::dpad, "Choose" }, { ui::Button::cross, "Open" } };
-            ui::draw_hints(frame.scene, fonts_, style, hints, 2, kGridX + kGridW, true);
+            const ui::Hint hints[] = { { ui::Button::dpad, "Choose" }, { ui::Button::cross, "Open" }, { ui::Button::touchpad, "IP" } };
+            ui::draw_hints(frame.scene, fonts_, style, hints, 3, kGridX + kGridW, true);
         } else {
             const ui::Hint hints[] = { { ui::Button::dpad, "Change" },
                                        { ui::Button::cross, row_id == Setting::clear_scratch  ? "Clear"
@@ -2192,12 +2272,17 @@ void Dashboard::draw_hints(DashboardFrame & frame) const {
         const bool loaded = !live_.model_label.empty();
         const ui::Hint hints[] = { { ui::Button::dpad, "Move" },
                                    { ui::Button::cross, loaded ? "Details" : "Library" },
-                                   { ui::Button::triangle, "Library" } };
-        ui::draw_hints(frame.scene, fonts_, style, hints, loaded ? 3 : 2, kGridX + kGridW, true);
+                                   { ui::Button::triangle, "Library" },
+                                   { ui::Button::touchpad, "IP" } };
+        const ui::Hint idle_hints[] = { { ui::Button::dpad, "Move" },
+                                        { ui::Button::cross, "Library" },
+                                        { ui::Button::touchpad, "IP" } };
+        ui::draw_hints(frame.scene, fonts_, style, loaded ? hints : idle_hints, loaded ? 4 : 3, kGridX + kGridW, true);
     } else {
-        const ui::Hint hints[] = { { ui::Button::dpad, "Move" }, { ui::Button::cross, "Expand" } };
         const bool expands = focus_ == kUsage || focus_ == kPower;
-        ui::draw_hints(frame.scene, fonts_, style, hints, expands ? 2 : 1, kGridX + kGridW, true);
+        const ui::Hint hints[] = { { ui::Button::dpad, "Move" }, { ui::Button::cross, "Expand" }, { ui::Button::touchpad, "IP" } };
+        const ui::Hint plain_hints[] = { { ui::Button::dpad, "Move" }, { ui::Button::touchpad, "IP" } };
+        ui::draw_hints(frame.scene, fonts_, style, expands ? hints : plain_hints, expands ? 3 : 2, kGridX + kGridW, true);
     }
 }
 
@@ -2215,7 +2300,7 @@ void Dashboard::draw(DashboardFrame & frame) const {
     scene.push_transform(1.0f, 960, 564, 60.0f * from * (1.0f - in), 0);
     scene.push_opacity(in);
     if (page_ == 0) {
-        const float open = std::max(library_.value, details_.value);
+        const float open = std::max({ library_.value, details_.value, ip_panel_.value });
         scene.push_transform(1.0f - 0.04f * open, 960, 564, 0, 0);
         scene.push_opacity(1.0f - 0.6f * open);
         for (int i = 0; i < kTiles; ++i) {
@@ -2247,10 +2332,11 @@ void Dashboard::draw(DashboardFrame & frame) const {
     scene.pop_transform();
     draw_header(scene);
     draw_tabs(scene);
-    if (library_.value > 0.01f || details_.value > 0.01f) {
+    if (library_.value > 0.01f || details_.value > 0.01f || ip_panel_.value > 0.01f) {
         frame.glass = true;
         draw_library(frame.overlay, frame.glass_texture);
         draw_details(frame.overlay, frame.glass_texture);
+        draw_ip_overlay(frame.overlay, frame.glass_texture);
     }
     if (storage_open_) {
         draw_storage(frame.overlay);  // with its own hint: the page's buttons wait

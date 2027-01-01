@@ -5,6 +5,19 @@ Versions follow [semver](https://semver.org). The app's version is set in
 `v<version>` and ships `ps5lm-plus-v<version>.zip` (see `scripts/release-app.sh`).
 v0.1.x are the original PS5LM payload releases by Mert Cobanov.
 
+## [0.10.5]
+
+### Changed
+- **Compact stacked header (`dashboard.cpp`, `web_dashboard_html.hpp`)**: stacked `API :8081` and
+  `Web :8082` cleanly beside the version badge and removed the PS5 IP from the header bar so
+  there is generous clearance before the `L1` tab bar on all states.
+- **Click-to-reveal PS5 IP (`dashboard.{hpp,cpp}`, `main.cpp`, `web_dashboard_html.hpp`)**: press
+  `Touchpad` on the DualSense controller (or remote `press touchpad`) to open a frosted **Network &
+  Endpoints** overlay showing the PS5 IP, OpenAI API URL, Web Chat URL, and `:8082` Pulse Dashboard
+  URL; click the stacked port button in the `:8082` web header to toggle the IP inline.
+- **Dynamic CI release tag (`.github/workflows/build-ps5.yml`)**: derive `RELEASE_TAG` and the
+  GitHub pre-release tag dynamically from `ps5/app/version.hpp`.
+
 ## [0.10.4]
 
 ### Added

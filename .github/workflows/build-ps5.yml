@@ -229,7 +229,8 @@ jobs:
             PS5_OPENGL_SDK="$GLSDK" \
             LLAMA_PREBUILT="${{ steps.llama-cache.outputs.cache-hit == 'true' && '1' || '0' }}" \
             bash scripts/build-app.sh
-            RELEASE_TAG=v0.10.4-ci bash scripts/release-app.sh
+            VERSION=$(sed -n 's/^#define PS5LM_VERSION "\(.*\)"$/\1/p' ps5/app/version.hpp)
+            RELEASE_TAG="v${VERSION}-ci" bash scripts/release-app.sh
             ls -lh build/release/
           } 2>&1 | tee "$LOG"
 
@@ -276,16 +277,18 @@ jobs:
             build/release/param.json
             probes/ioprobe/ioprobe.elf
 
-      - name: Publish rolling CI pre-release (v0.10.4-ci)
+      - name: Publish rolling CI pre-release
         if: success()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          if gh release view v0.10.4-ci >/dev/null 2>&1; then
-            gh release delete v0.10.4-ci --cleanup-tag --yes
+          VERSION=$(sed -n 's/^#define PS5LM_VERSION "\(.*\)"$/\1/p' ps5/app/version.hpp)
+          TAG="v${VERSION}-ci"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release delete "$TAG" --cleanup-tag --yes
           fi
-          gh release create v0.10.4-ci \
+          gh release create "$TAG" \
             build/release/ps5lm-strata-v*.zip \
             build/release/ps5lm-strata-v*.zip.sha256 \
             build/release/update-manifest.json \
@@ -294,5 +297,5 @@ jobs:
             probes/ioprobe/ioprobe.elf \
             --prerelease \
             --target "${GITHUB_SHA}" \
-            --title "PS5LM Strata v0.10.4 (CI)" \
+            --title "PS5LM Strata v${VERSION} (CI)" \
             --notes "Automated CI build from commit ${GITHUB_SHA}."

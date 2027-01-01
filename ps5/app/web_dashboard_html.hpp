@@ -47,10 +47,22 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
     display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px;
     margin-bottom: 18px;
   }
-  .brand { display: flex; align-items: baseline; gap: 10px; margin-right: auto; min-width: 0; }
+  .brand { display: flex; align-items: center; gap: 12px; margin-right: auto; min-width: 0; }
   .brand h1 { margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -.02em; white-space: nowrap; }
   .brand h1 span { color: var(--brand); }
-  .brand .sub { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .brand .ver { font-size: 13px; color: var(--muted); white-space: nowrap; padding-top: 4px; }
+  .brand-sep { width: 1px; height: 28px; background: rgba(233,238,252,.16); flex: 0 0 auto; }
+  .port-stack {
+    display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
+    background: transparent; border: 1px solid transparent; border-radius: 10px;
+    padding: 3px 9px; margin: 0; cursor: pointer; text-align: left;
+    font: inherit; font-size: 12px; line-height: 1.25; color: var(--muted);
+    transition: border-color .15s, background .15s, color .15s;
+  }
+  .port-stack:hover { border-color: rgba(56,217,169,.42); background: rgba(56,217,169,.08); color: var(--ink); }
+  .port-stack.shown { border-color: rgba(56,217,169,.55); background: rgba(56,217,169,.12); color: var(--brand); }
+  .port-stack .sub2 { color: var(--faint); font-size: 11.5px; }
+  .port-stack:hover .sub2, .port-stack.shown .sub2 { color: inherit; opacity: .82; }
   .tabs { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
   .tab {
     background: transparent; border: 0; color: var(--muted); font: inherit; font-size: 14px; font-weight: 500;
@@ -279,7 +291,12 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
   <header>
     <div class="brand">
       <h1>PS5LM <span>Strata</span></h1>
-      <div class="sub mono" id="hdrSub">connecting&hellip;</div>
+      <span class="ver mono" id="hdrVer">v&mdash;</span>
+      <span class="brand-sep" aria-hidden="true"></span>
+      <button type="button" class="port-stack mono" id="btnIpToggle" title="Click to show or hide PS5 IP address">
+        <span id="hdrApi">API :8081</span>
+        <span class="sub2" id="hdrWeb">Web :8082 &middot; IP</span>
+      </button>
     </div>
     <nav class="tabs" aria-label="Views">
       <button class="tab active" data-tab="dash">Dashboard</button>
@@ -629,6 +646,7 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
   var logAuto = true;
   var rawLogLines = [];
   var settingsDirty = false;
+  var showIp = false;
   var toastTimer = null;
 
   var $ = function (id) { return document.getElementById(id); };
@@ -709,6 +727,33 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
     svg.innerHTML = out;
   }
 
+  function renderHeaderAddr(d) {
+    var apiPort = d.api_port || 8081;
+    var webPort = d.web_port || 8082;
+    var host = location.hostname || 'localhost';
+    if (d.address) {
+      var ci = d.address.lastIndexOf(':');
+      if (ci > 0) {
+        var h = d.address.slice(0, ci);
+        if (h && h !== '0.0.0.0') host = h;
+        var p = d.address.slice(ci + 1);
+        if (p) apiPort = p;
+      } else if (d.address !== '0.0.0.0') {
+        host = d.address;
+      }
+    }
+    $('hdrVer').textContent = 'v' + (d.version || '\u2014');
+    var btn = $('btnIpToggle');
+    btn.classList.toggle('shown', showIp);
+    if (showIp) {
+      $('hdrApi').textContent = host + ':' + apiPort;
+      $('hdrWeb').textContent = 'Web ' + host + ':' + webPort;
+    } else {
+      $('hdrApi').textContent = 'API :' + apiPort;
+      $('hdrWeb').textContent = 'Web :' + webPort + ' \u00b7 IP';
+    }
+  }
+
   function renderDashboard(d) {
     var m = d.model || {};
     var serving = (d.state === 'ready' || d.state === 'generating');
@@ -716,7 +761,7 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
     var host = location.hostname || 'localhost';
     $('btnChat').href = 'http://' + host + ':' + apiPort + '/';
     $('footWebPort').textContent = d.web_port || 8082;
-    $('hdrSub').textContent = 'v' + d.version + ' \u00b7 ' + (d.address || (host + ':' + apiPort));
+    renderHeaderAddr(d);
 
     var dot = $('stateDot');
     dot.className = 'dot ' + d.state;
@@ -1081,6 +1126,10 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
   });
 
   // Header & Dashboard buttons
+  $('btnIpToggle').onclick = function () {
+    showIp = !showIp;
+    if (state) renderHeaderAddr(state);
+  };
   $('btnScreen').onclick = function () {
     if (!state) return;
     var disp = state.display || {};

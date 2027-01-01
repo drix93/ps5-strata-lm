@@ -1439,6 +1439,7 @@ int main(int, char **) {
                     { "r1", hui::Action::page_next, hui::Direction::none },
                     { "l2", hui::Action::jump_prev, hui::Direction::none },
                     { "r2", hui::Action::jump_next, hui::Direction::none },
+                    { "touchpad", hui::Action::touch, hui::Direction::none },
                 };
                 for (const auto & k : keys) {
                     if (key == k.name) {
