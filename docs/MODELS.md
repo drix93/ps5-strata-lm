@@ -1,37 +1,40 @@
-# Models
+# Models for PS5LM Strata (`PPSA99582`)
 
-Models worth running on a PS5, from what is popular on Ollama in October 2026, with the GGUF sizes on Hugging Face. Every architecture below loads in the pinned llama.cpp (`b11327`).
+The PS5 gives a native title **~11.59 GiB** free direct GDDR6 in TV mode (**~11.95 GiB** in Headless Boot) on **FW `14.42`**. PS5LM Strata's planner (`ps5/app/model_plan.cpp`) picks between two automatic paths:
 
-The console has 16 GB shared by everything. How much one PS5LM process can hold is what `probes/memprobe` measures. Until then: ProsperoAI already keeps a 6.37 GiB model resident on this console, so up to about 6 GiB is safe, and anything above 8 GiB waits for the probe.
+1. **Path 1 — Full GPU Residency (fastest, zero SSD streaming):** used whenever weights + KV cache + recurrent state + `0.75 GiB` reserve fit in free GDDR6.
+2. **Path 2 — Strata NVMe MoE Cache (`--disk-moe`):** used for oversized MoE models (`Qwen4-35B-A3B`, larger `Qwen3.6-35B-A3B` quants). Resident trunk + MTP stay in GDDR6 while cold routed experts stream via a **1-thread serialized `O_DIRECT` `pread` engine** (no `mmap`) into a pooled ClassLRU+CRF expert cache.
 
-## Fits for sure (up to 6 GiB)
+## Tested Live on PS5 (`CFI-1015A`, FW `14.42`)
 
-| Model | Ollama name | Quant | Size | Architecture | Notes |
-|---|---|---|---|---|---|
-| Granite 4.2 3B | `granite4.2:3b` | Q4_K_M | 2.09 GiB | granite | the smoke test model: small and fast |
-| Nemotron 3 Nano 4B | | Q4_K_M | 2.64 GiB | nemotron_h | hybrid Mamba, 1M context |
-| Gemma 4 E4B | | Q4_0 | 4.28 GiB | gemma4 | |
-| Granite 4.2 8B | `granite4.2:8b` | Q4_K_M | 4.98 GiB | granite | |
-| Qwen3.5 9B | | Q4_K_M | 5.29 GiB | qwen35 | the model ProsperoAI runs: a direct comparison |
-| Ornith 1.5 9B | `ornith-1.5:9b` | Q4_K_M | 5.38 GiB | qwen35 | among Ollama's most pulled |
-| Gemma 4 12B | | Q3_K_M / IQ4_XS | 5.30 / 5.94 GiB | gemma4 | |
+| Model | File Size | Mode | Plan | Prompt | Decode | Peak Power / Temps |
+|---|---:|---|---|---:|---:|---|
+| **`Qwen3.6-35B-A3B-UD-IQ2_XXS`** | `10.02 GiB` | **Full GPU (TV)** | `32k q8_0` (`11.2 / 11.6 GiB`) | **153.2 tok/s** | **76.3–77.4 tok/s** *(max 78.5)* | `177.4 W`, `51 °C` SoC / `61 °C` CPU |
+| **`Qwen4-35B-A3B-UD-IQ2_XS`** *(2 shards)* | `12.11 GiB` + `10.73 GiB` Engram | **Strata NVMe (Headless)** | `32k q8_0`, `6,968 MiB` cache (`71.8%` experts, MTP) | **13.2 tok/s** | **13.6 tok/s** *(96.8% hit)* | `43 °C` CPU / `40 °C` SoC |
+| **`Qwen4-35B-A3B-UD-IQ2_XS`** *(2 shards)* | `12.11 GiB` + `10.73 GiB` Engram | **Strata NVMe (TV)** | `32k q8_0`, `6,606 MiB` cache (`68.0%` experts, MTP) | **10.7 tok/s** | **14.4 tok/s** *(92.8% hit, 72% MTP)* | — |
 
-## Fits if the probe allows (6 to 11 GiB)
+> **Tip:** `Qwen3.6-35B-A3B-UD-IQ2_XXS` also fits `64k q4_0` completely in GDDR6 (`11.23 / 11.59 GiB`) if you bump **Settings > Model > Longest context** to `64k`. For `UD-IQ2_M` (`10.73 GiB`), Headless Boot fits 100% GPU (`11.93 / 11.95 GiB`).
 
-| Model | Ollama name | Quant | Size | Architecture | Notes |
-|---|---|---|---|---|---|
-| **Qwen 3.8 27B** | `qwen3.8` | UD-IQ2_XXS / UD-Q2_K_XL | 6.77 / 9.15 GiB | qwen35 | the headline target |
-| Muse Glimmer 30B | `muse-glimmer` | IQ2_XXS | 8.31 GiB | muse-glimmer | |
-| Qwen 3.6 27B | `qwen3.6:27b` | UD-IQ2_XXS | 8.74 GiB | qwen35 | Ollama's most pulled model |
-| Qwen 3.6 35B-A3B | `qwen3.6:35b` | UD-IQ2_XXS | 10.02 GiB | qwen35moe | MoE, 3B active |
-| gpt-oss 20B | `gpt-oss:20b` | MXFP4 | 10.7 GiB | gpt-oss | MoE, 3.6B active; every quant is about this size |
+## Qwen4-35B-A3B Notes (Multi-Shard Engram)
 
-## Does not fit
+- Download **both shards** (`-00001-of-00002.gguf` trunk and `-00002-of-00002.gguf` Engram) into the same folder (`/data/PS5LM/models/`).
+- On `unsloth/Qwen4-35B-A3B-GGUF`, shard 2 (`10.73 GiB` Engram) is **bit-for-bit identical** across `UD-IQ2_XXS`, `UD-IQ2_XS`, `UD-IQ2_S`, `UD-Q2_K_XL`, and `UD-Q4_K_XL` — copy/rename it instead of re-downloading.
+- Drop an optional `expert-profile-learned.bin` (`STRP` v1) beside the GGUF to pre-warm hot experts sequentially at startup. Updated profiles save automatically to `/data/PS5LM/profiles/`.
 
-- Nemotron 3.5 Lightning 30B-A3B: the smallest GGUF is 18 GiB.
-- Ornith 1.5 35B-A3B: only a 20 GiB Q4_K_M is published.
-- Qwen 3.8 Flash-Next (180B), and the cloud-only models (MiniMax M3, GLM 5.x, DeepSeek V4).
+## Upstream Reference Models (Path 1 Full GPU)
 
-## Speed
+| Model | Quant | Size | Notes |
+|---|---|---:|---|
+| **Qwen 3.8 27B** | `UD-Q2_K_XL` / `UD-IQ2_XXS` | `9.15` / `6.77 GiB` | `~20.3–20.7 tok/s` (`32k q4_0` / `64k q8_0`) |
+| **Gemma 4 E4B QAT** | `Q4_0` | `4.28 GiB` | `~61 tok/s`, supports `mmproj` vision |
+| **Llama 3.2 3B Instruct** | `Q4_K_M` | `1.9 GiB` | `~124 tok/s` |
+| **Qwen 3.5 9B / Ornith 1.5 9B** | `Q4_K_M` | `5.3 GiB` | fast long-context hybrid options |
+| **Granite 4.2 3B / 8B** | `Q4_K_M` | `2.09` / `4.98 GiB` | small smoke-test models |
 
-Decoding reads the active weights once per token, so tokens per second ≈ memory bandwidth / active bytes per token. A dense 27B at 2 to 3 bits reads 7 to 9 GiB per token; a MoE with 3B active reads around 1 GiB. On the CPU the MoE models (Qwen 3.6 35B-A3B, gpt-oss 20B) should be several times faster than the dense 27Bs, at a similar quality. Real numbers come with `llama-bench` on the console.
+## Where Models Go
+
+PS5LM Strata scans:
+- `/data/PS5LM/models` (recommended internal location)
+- `/data/ps5-drive/models` and `/data/ps5-drive` (PS5Upload Mesh Drive staging)
+- `/app0/models` (`/data/homebrew/PPSA99582/models`)
+- `/mnt/ext0/PS5LM/models`, `/mnt/usb0/PS5LM/models`, `/mnt/usb1/PS5LM/models`

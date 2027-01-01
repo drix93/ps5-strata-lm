@@ -2,7 +2,7 @@
 
 # PS5LM Strata
 
-**Strata-style Qwen4 / Engram / MTP inference on a jailbroken PlayStation 5, on its GPU.** A native app (`PPSA99582`) built on `llama.cpp` (`b13023`) with Vulkan/RADV, a TV dashboard, an in-app NVMe I/O probe, a model store, and a chat and OpenAI-compatible API on your network.
+**Strata-style Qwen4 / Engram / MTP and full-GPU MoE inference on a jailbroken PlayStation 5.** A native app (`PPSA99582`) built on `llama.cpp` (`b13023`) with Vulkan/RADV, live FW `14.42` hardware telemetry, a TV dashboard, a zero-GPU-load `:8082` Remote Pulse web mirror, a dual-source in-app auto-updater, an in-app NVMe I/O probe, a Hugging Face model store, and OpenAI/Anthropic-compatible APIs on your LAN.
 
 > **Credits & Upstream Lineage (GPL-3.0-or-later):**
 > PS5LM Strata is a fork of **[PS5LM Plus](https://github.com/abhi245y/PS5LM-Plus)** by **abhi245y** (native PS5 GPU title, TV dashboard, planner, and model market), which itself grew out of **[PS5LM](https://github.com/cobanov/PS5LM)** by **Mert Cobanov** (original PS5 `llama.cpp` port, payload, and console research).
@@ -14,202 +14,134 @@
 > All original copyright notices and the GPL-3.0-or-later license are preserved. The original payload's README is kept in [docs/PAYLOAD.md](docs/PAYLOAD.md).
 
 <p align="center">
-  <img src="docs/media/app/dashboard-generating.jpg" width="820" alt="The PS5LM Plus dashboard on the TV while Qwen 3.8 27B generates at 20.9 tok/s">
+  <img src="docs/media/app/dashboard-generating.jpg" width="860" alt="PS5LM Strata v0.10.7 dashboard generating Qwen3.6-35B-A3B-UD-IQ2_XXS at 77.4 tok/s with 176 W SoC power and live thermals on FW 14.42">
+  <br><sub>PS5LM Strata <code>v0.10.7</code> on FW <code>14.42</code>: <strong>Qwen3.6-35B-A3B UD-IQ2_XXS</strong> generating at <strong>77.4 tok/s</strong> (153 tok/s prompt, 100% GPU, 176 W SoC, 49 &deg;C SoC / 59 &deg;C CPU, fan 19%)</sub>
 </p>
 
 ## What it does
 
-A payload gets about 6 GiB of memory and no GPU. A native app (a title) gets the console's 12 GiB of direct memory and the GPU, so PS5LM Plus runs as one: llama-server with ggml's Vulkan backend on Mihawk-99's RADV port, in one 12 GiB device heap.
+A payload gets about 6 GiB of memory and no GPU. A native app (a title) gets the console's 12 GiB of direct memory and the GPU, so PS5LM Strata runs `llama-server` with `ggml-vulkan` on Mihawk-99's RADV port in one 12 GiB unified device heap. For oversized MoEs like **Qwen4-35B-A3B**, it adds a Strata-style **single-thread `O_DIRECT` NVMe expert cache + `pread` Engram** path so models larger than GDDR6 still run on the GPU with zero `mmap` bloat.
 
-| Model (on the PS5 GPU) | Context | Generation |
-|---|---|---|
-| Qwen3.8-27B UD-Q2_K_XL (9.2 GiB) | 32k, q4_0 cache | 20.3 tok/s; a 7,775-token answer at 19.7 tok/s |
-| Qwen3.8-27B UD-IQ2_XXS (6.8 GiB) | 64k, q8_0 cache | 20.7 tok/s |
-| Gemma 4 E4B QAT q4_0 (4.8 GiB), from USB | 64k, q4_0 cache | 61 tok/s |
-| Llama 3.2 3B Instruct Q4_K_M (1.9 GiB), from USB | 64k, q8_0 cache | 124 tok/s |
+### Measured Performance on PS5 (CFI-1015A, FW `14.42`)
 
-For comparison, the 27B on the CPU as a payload, streamed from disk, made about one token a minute.
+| Model | Mode / Residency | Context & KV | Prompt | Decode | Peak Power / Temps |
+|---|---|---|---:|---:|---|
+| **Qwen3.6-35B-A3B UD-IQ2_XXS** (`10.02 GiB`) | **Full GPU** (TV mode, zero SSD) | `32k`, `q8_0` (`11.2 / 11.6 GiB`) | **153.2 tok/s** | **76.3–77.4 tok/s** *(peak 78.5)* | `177.4 W`, `51 °C` SoC / `61 °C` CPU, fan `19%` |
+| **Qwen4-35B-A3B UD-IQ2_XS** (`12.11 GiB` + `10.73 GiB` Engram) | **Strata NVMe** (Headless, `71.8%` experts, MTP) | `32k`, `q8_0` (`6,968 MiB` cache) | **13.2 tok/s** | **13.6 tok/s** *(96.8% hit)* | `43 °C` CPU / `40 °C` SoC |
+| **Qwen4-35B-A3B UD-IQ2_XS** (`12.11 GiB` + `10.73 GiB` Engram) | **Strata NVMe** (TV mode, `68.0%` experts, MTP) | `32k`, `q8_0` (`6,606 MiB` cache) | **10.7 tok/s** | **14.4 tok/s** *(92.8% hit, 72% MTP)* | — |
+
+*Upstream PS5LM Plus reference figures (100% GPU, FW `13.00`):* `Qwen3.8-27B UD-Q2_K_XL` (`20.3 tok/s` @ `32k q4_0`), `Qwen3.8-27B UD-IQ2_XXS` (`20.7 tok/s` @ `64k q8_0`), `Gemma 4 E4B QAT q4_0` (`61 tok/s`), `Llama 3.2 3B Instruct Q4_K_M` (`124 tok/s`).
 
 <table>
   <tr>
-    <td><img src="docs/media/app/library.jpg" alt="The model library: internal storage and USB drive sections, each with its fit plan"></td>
-    <td><img src="docs/media/app/dashboard-qwen.jpg" alt="The loaded-model panel for Qwen 3.8 27B UD-IQ2_XXS: its plan and llama-server arguments"></td>
+    <td><img src="docs/media/app/library.jpg" alt="Model library showing Qwen3.6-35B-A3B-UD-IQ2_XXS loaded (100% GPU) and Qwen4-35B-A3B-UD-IQ2_XS (Strata NVMe)"></td>
+    <td><img src="docs/media/app/dashboard-qwen.jpg" alt="Loaded model details panel for Qwen3.6-35B-A3B-UD-IQ2_XXS showing plan and llama-server arguments"></td>
   </tr>
   <tr>
-    <td align="center">The model library at launch</td>
-    <td align="center">Qwen 3.8 27B loaded: the plan and the arguments it runs with</td>
+    <td align="center">Model library: full-GPU Qwen 3.6 &amp; Strata NVMe Qwen 4</td>
+    <td align="center">Loaded model details: planner output &amp; exact arguments</td>
+  </tr>
+  <tr>
+    <td><img src="docs/media/app/network-overlay.jpg" alt="Touchpad Network & Endpoints overlay showing PS5 IP address and API/chat/dashboard URLs"></td>
+    <td><img src="docs/media/app/settings-updates.jpg" alt="Settings Updates screen showing installed v0.10.7 and up-to-date status"></td>
+  </tr>
+  <tr>
+    <td align="center">Touchpad overlay: click-to-reveal PS5 IP &amp; endpoints</td>
+    <td align="center">In-app updater: dual-source atomic updates (no reboot)</td>
   </tr>
 </table>
 
 ## Features
 
-- **Dashboard:** generation speed with its history, GPU and CPU use, SoC power and energy per token, temperatures and fan, the memory pool and how the model, KV cache and the rest split it, context in use, storage on every drive, and the loaded model. Cross expands the USAGE, POWER and MODEL cards.
-- **Model library:** every `.gguf` on internal storage, an M.2 drive or a USB drive, grouped by drive. Each shows the context and KV cache it would get and whether it fits; Cross loads it. A model on USB or M.2 loads straight from the drive.
-- **Settings:** load a model at launch and which one, the longest context, the KV cache type, the chat's file tools and when to warn about their folder, sounds, and which drive downloads go to. Saved to `/data/PS5LM/settings.json`.
-- **Logs:** `app.log` and `llama.log` on the TV, with an errors-only filter.
-- **Get models:** Hugging Face's GGUF repositories, most downloaded or by family. Each file shows its size and whether it fits this console (Square checks one on demand, read from the first 16 MiB of the file). Cross downloads it.
-- **Downloads:** a queue that survives a dropped connection, a pause and the app restarting. Each download resumes where it stopped, retries on its own, and shows speed and time left. Cross pauses or resumes, Square cancels. Files are checked against their SHA-256.
-
-**Safety checks**
-
-- Downloads check free space first (the file plus 1 GiB spare) and offer another drive when one has room.
-- A download while a model holds the memory asks first, and can unload it for you.
-- The chat's file tools are confined to `/data/PS5LM/scratch`, with a size warning and a Clear button.
-
-**On your network**
+- **TV Pulse Dashboard (`1920x1080`):** live generation speed & history, GPU/CPU load, SoC power (`W`, `J/tok`, `Wh`), all 17 temperature sensors + fan duty, unified 12 GiB memory breakdown, context usage, real drive free space, and loaded model stats. Header stacks `API :8081` and `Web :8082` compactly without colliding with the tab bar; press **Touchpad** to reveal the PS5 IP and endpoint URLs.
+- **Remote Pulse Web Dashboard (port `8082`):** zero-GPU-load browser mirror (`http://<console IP>:8082/`) with live SVG sparklines, all 17 sensor pills, Strata MoE hit/miss counters, model switching, full settings control, `app.log`/`llama.log` tailing, TV Screen Sleep toggle, and HTTP `press`/`screenshot`/`/api/screen.bmp` endpoints. Click the stacked `API :8081 / Web :8082` button to toggle the PS5 IP inline.
+- **Strata NVMe MoE Cache + `pread` Engram + MTP:** models larger than GDDR6 automatically use a zero-RAM `DISK` buffer backed by a **1-thread serialized `O_DIRECT` `pread` engine** (tuned to measured PS5 `/data` NVMe throughput: `1,763 MB/s` seq 8 MiB, `1,118 MB/s` random 2 MiB @ 1 thread vs `222 MB/s` @ 4 threads), direct-mapped Engram caching (zero `mmap`), ClassLRU+CRF hot expert pool, optional `expert-profile-learned.bin` (`STRP` v1) pre-warming, and built-in MTP speculative decoding.
+- **TV Screen Sleep & Headless Boot:** press **Options** (or toggle in **Settings > Display** / `:8082`) to sleep the TV and stop all 60 Hz OpenGL/RADV redraws while inference keeps running. Opt-in **Headless Boot** skips `Display::open()` on launch to reclaim **~370–420 MiB** of direct GDDR6 for extra Strata expert cache (restorable via **Options**, `:8082`, or a `wake-tv` file in `/data/PS5LM` or `/data/ps5-drive`).
+- **Native Dual-Source In-App Auto-Updater:** checks `/data/ps5-drive/PPSA99582` (offline) and **GitHub Releases** (`update-manifest.json`) immediately on boot (plus a +12 s retry, 60 s local poll, and 15 min remote poll). When a newer version is found, the **Settings** tab, **Updates** rail item, and **Install update & restart** row pulse in emerald-teal. Verifies fSELF magic (`0x1D3D154F`) and SHA-256, updates `eboot.bin`, `param.json`, and `payloads/ps5-exporter.elf` atomically in-place (**no uninstall, no reboot**), and restarts cleanly preserving your loaded model.
+- **FW `14.42` Hardware Telemetry (`ps5-exporter v0.3.2`):** upstream release binaries stopped at FW `13.60` (`-ENOSYS` before `main()`). CI compiles unmodified `Marice/ps5-exporter` `v0.3.2` against `ps5-payload-dev/sdk` (`ca939c8d`, FW `14.42` offsets) and bundles it into `payloads/ps5-exporter.elf`, unlocking Power, Thermals, Fan, CPU Clock, and real storage space automatically on port `9100`.
+- **Model Library, Market, Downloads & Logs:** browse `.gguf` files on internal storage, M.2, or USB; search Hugging Face GGUF repos with on-demand fit checks; resumable SHA-256-verified download queue; and scrollable `app.log`/`llama.log` with errors-only filter.
+- **NVMe I/O Probe:** built-in **Settings > App > NVMe I/O probe** measures random `0.5–2 MiB` read throughput and writes `/data/ps5-drive/ioprobe-results.txt`.
 
 <p align="center">
-  <img src="docs/media/app/webui-chat.jpg" width="820" alt="llama.cpp's web UI served by the PS5, answering with Llama 3.2 3B">
-  <br><sub>The chat in a PC's browser, served by the PS5: Llama 3.2 3B on the console's GPU at 105 tok/s</sub>
+  <img src="docs/media/app/web-dashboard.jpg" width="860" alt="Remote Pulse Web Dashboard served on port 8082 showing live sparklines, 17 thermal sensors, and Qwen3.6-35B-A3B metrics">
+  <br><sub>Remote Pulse Web Dashboard (<code>http://&lt;console IP&gt;:8082/</code>) with zero PS5 GPU rendering overhead, all 17 sensor pills, and click-to-reveal IP</sub>
 </p>
 
-- **Chat:** llama.cpp's web UI at `http://<console IP>:8081`, with file tools and, for vision models such as Gemma 4, images (put the model's `mmproj` file beside it).
-- **API:** OpenAI Chat Completions and Responses, and Anthropic Messages, on the same port. opencode, codex, Claude Code and aider work against it: see [docs/CLI.md](docs/CLI.md).
+## On your network
 
-**Under the hood**
-
-- **Planner:** picks the longest context and the best KV cache type that fit the memory free, per model. Oversized MoE models (`Qwen4-35B-A3B`, `Qwen3.6-35B-A3B`) automatically activate **Strata NVMe MoE caching** (`--disk-moe` + `--moe-cache-mib` + `pread` Engram, zero `mmap`), tuned to measured PS5 `/data` NVMe speeds (`1,763 MB/s` seq 8 MiB, `1,118 MB/s` random 2 MiB @ 1 thread vs `222 MB/s` @ 4 threads). Drop an optional `expert-profile-learned.bin` (`STRP` v1) beside the GGUF to pre-warm hot experts sequentially at startup; updated rankings auto-save to `/data/PS5LM/profiles/`.
-- **LAN API for PC harnesses:** `http://<console IP>:8081/v1` (OpenAI Chat/Responses) and `http://<console IP>:8081` (Anthropic Messages) run completely off your PC's GPU VRAM.
-- **Presets:** sampling settings for Qwen 3.5/3.6/3.8/4, Gemma 4, gpt-oss, Granite, Nemotron, Mistral and Llama.
-- **Sensors and storage:** a title may not read the temperature, fan or power sensors, or the real free space of a drive, so the app carries [ps5-exporter](https://github.com/Marice/ps5-exporter) and hands it to elfldr when it is not running.
+- **OpenAI & Anthropic API:** `http://<console IP>:8081/v1` (Chat Completions & Responses) and `http://<console IP>:8081` (Anthropic Messages) — connect **OpenCode**, **DSH**, **codex**, **Claude Code**, or **aider** while keeping 100% of your PC GPU VRAM free. See [docs/CLI.md](docs/CLI.md).
+- **Web Chat:** `http://<console IP>:8081/` (`llama.cpp`'s built-in UI, with sandboxed file tools in `/data/PS5LM/scratch` and vision `mmproj` support).
+- **Remote Pulse Dashboard:** `http://<console IP>:8082/` (full TV dashboard mirror, model manager, settings, logs, screen sleep, and one-click updater).
 
 ## What you need
 
-A jailbroken PS5, with these payloads loaded before you start the app:
+A jailbroken PS5 (tested on **CFI-1015A, FW `14.42`**), with:
 
 | Payload | Needed for | |
 |---|---|---|
-| [kstuff-lite](https://github.com/EchoStretch/kstuff-lite) | the kernel patches homebrew titles run on | required |
-| [etaHEN](https://github.com/etaHEN/etaHEN) | homebrew support (see the note below) | required |
-| [ShadowMountPlus](https://github.com/drakmor/ShadowMountPlus) | registers PS5LM Plus from `/data/homebrew` on the home screen | required |
-| [elfldr](https://github.com/ps5-payload-dev/elfldr) (port 9021) | lets the app start ps5-exporter: thermals, fan, power and real free space | strongly recommended |
-| [ftpsrv](https://github.com/ps5-payload-dev/ftpsrv) (port 2121) | installing and updating the app, copying models from a PC | recommended |
+| [kstuff-lite](https://github.com/EchoStretch/kstuff-lite) / kstuff | kernel patches homebrew titles run on | required |
+| [ShadowMountPlus](https://github.com/drakmor/ShadowMountPlus) | registers `PPSA99582` from `/data/homebrew` on the home screen & opens `/data` | required |
+| [elfldr](https://github.com/ps5-payload-dev/elfldr) (port `9021`) | lets the app auto-launch bundled `ps5-exporter v0.3.2` for sensors & free space | strongly recommended |
+| [ftpsrv](https://github.com/ps5-payload-dev/ftpsrv) / [ps5upload](https://github.com/phantomptr/ps5upload) | initial install, copying models, or Mesh Drive staging | recommended |
 
-ps5-exporter comes inside the app; you do not load it yourself.
+`ps5-exporter v0.3.2` (built with FW `14.42` SDK offsets) is bundled inside the app and auto-launched when not running.
 
-## Install
+## Install & Update
 
-1. Download `ps5lm-plus-vX.Y.Z.zip` from the [releases](https://github.com/abhi245y/PS5LM-Plus/releases) and check it against its `.sha256`.
-2. Unzip it and copy the `PPSA99581` folder to `/data/homebrew/PPSA99581` over FTP. ShadowMountPlus adds **PS5LM Plus** to the home screen.
-3. Start PS5LM. Pick a model in **Get models**, or copy a `.gguf` to `/data/PS5LM/models`, to `/data/homebrew/PPSA99581/models`, or to `PS5LM/models` on a USB drive (exFAT) or the M.2 drive.
-4. Choose the model in the library. Once the dashboard says Ready, open `http://<console IP>:8081` on a phone or computer.
-
-To update, close the app and copy the new `PPSA99581` folder over the old one. Settings, models and downloads stay in `/data/PS5LM`.
-
-A title sees only its own folder unless something opens the console's storage to it. On the console
-PS5LM is developed on (13.00), ShadowMountPlus v1.7-beta5fix1 does so before the title starts, with
-or without a HEN: its `debug.log` shows `[FAKELIB] directory mounted for PPSA99581: /data` (and
-`/mnt/usb0`). OnionHEN does so on request: PS5LM asks when it starts
-(`/download0/etahen_jailbreak`), which OnionHEN honours for a title on its app jailbreak allowlist,
-so add `PPSA99581` to `app_jailbreak.exact_title_ids` in `/data/OnionHEN/config.ini`.
-
-When storage stays closed, the first start says so, with the firmware, and asks which way to go:
-get full storage (a current ShadowMountPlus, or the OnionHEN allowlist) and open the app again, or
-go on in the app's own space. Then settings, the log and downloads stay in the app's own space,
-`/download0` (over FTP: `/mnt/sandbox/PPSA99581_000/download0/PS5LM`), whose size is
-`downloadDataSize` in `sce_sys/param.json`; models copied to `/data/homebrew/PPSA99581/models`
-load too. USB and M.2 drives stay out of reach. An update that raises `downloadDataSize` grows the
-space at the next start and keeps what is in it; lowering it frees nothing (tested on 13.00).
-Uninstalling the app deletes the models in both places, so update by copying the new folder over
-the old one.
-
-If something goes wrong, open **Settings > App > Debug report** and press Cross (the first time, a
-popup says what the report holds before it is saved). The app saves one
-text file with its logs, settings, firmware, storage route, drives, models and which payloads are
-listening, and shows where it went: `/data/PS5LM/debug/` over FTP, or
-`/mnt/sandbox/PPSA99581_000/download0/PS5LM/debug/` when the app runs in its own space. Attach it
-to an issue. It holds no prompts or tokens, but it does include the end of ShadowMountPlus's log,
-which lists the games and images it mounts. Read it before posting, or paste it into an LLM and ask
-it to point out anything personal, and remove what you would rather not share.
-
-**Kernel log in reports** (Settings > App, off by default) has the app collect the kernel log from
-the klogsrv payload (port 3232) from launch, keeping the last 1 MiB, and adds it to reports.
-klogsrv sends nothing from before a client connects, so turn it on, reproduce the problem, then
-save the report. The kernel log names other apps and services and can show network addresses and
-account IDs: turn it on only when asked for it; switching it on shows a popup that says so first.
-klogsrv sends every line to every client, so captures on a PC keep working while it is on.
-
-Which models fit is in [docs/MODELS.md](docs/MODELS.md); anything llama.cpp runs works if the library shows LOAD.
+1. Download `ps5lm-strata-vX.Y.Z.zip` from **[drix93/ps5-strata-lm Releases](https://github.com/drix93/ps5-strata-lm/releases)** and verify it against its `.sha256`.
+2. Unzip and copy the `PPSA99582` folder to `/data/homebrew/PPSA99582` (via FTP or PS5Upload). ShadowMountPlus registers **PS5LM Strata** on the home screen.
+3. Copy `.gguf` models to `/data/PS5LM/models`, `/data/ps5-drive/models`, `/data/homebrew/PPSA99582/models`, or `PS5LM/models` on USB/M.2 — or download them directly in **Get models**.
+4. **Future updates need no uninstall and no reboot:** open **Settings > Updates** on the TV or `:8082` when the Settings tab pulses emerald-teal, and click **Install update & restart**.
 
 ## Controls
 
 | Where | Button | Does |
 |---|---|---|
 | Everywhere | L1 / R1 | previous / next page |
-| Dashboard | D-pad, Cross | move between cards, expand one; Cross on MODEL opens the library |
-| Library | Cross | load the model under the cursor (the app restarts into it) |
-| Get models | L2 / R2 | change the search (Popular, Qwen, Gemma, ...) |
-| Get models | Square | check whether the file fits |
-| Get models | Cross | open a repository; on a file, download it |
-| Downloads | Cross | pause, resume, or try a failed one again |
-| Downloads | Square | cancel (press twice; the partial file is deleted), or clear a finished one |
-| Logs | Square, Triangle | switch log, errors only |
+| Everywhere | Touchpad | show / hide frosted **Network & Endpoints** IP overlay |
+| Everywhere | Options | sleep TV screen (or wake TV / exit Headless Boot) |
+| Dashboard | D-pad, Cross | move between tiles, expand USAGE / POWER / MODEL details |
+| Dashboard (Model) | Triangle | open Model Library |
+| Library | Cross | load / unload model under cursor (restarts app cleanly) |
+| Get models | L2 / R2, Square, Cross | switch search chip, check fit, open repo / download |
+| Downloads | Cross, Square | pause/resume, cancel (twice) / clear finished |
+| Logs | Square, Triangle, Cross | switch `app.log`/`llama.log`, errors only, jump to newest |
 
-## How it was built
+## Building from source
 
-The full notes are in [docs/CONSOLE.md](docs/CONSOLE.md). In short:
+CI builds automatically on pushes to `main` (ignoring `README.md` and `docs/**`) via [`.github/workflows/build-ps5.yml`](.github/workflows/build-ps5.yml), compiling host unit tests (`model_plan_test`, `web_dashboard_test`, `updater_test`), `ioprobe.elf`, `Marice/ps5-exporter v0.3.2` (with FW `14.42` SDK offsets), `llama.cpp` + `patches/`, and the `PPSA99582` fSELF package with `update-manifest.json`.
 
-- **CPU first:** Qwen 3.8 27B ran as a payload on the Zen 2 CPU, streamed from disk at about a token a minute: proof that llama.cpp works on the console, and that the GPU was needed.
-- **A title, not a payload:** llama-server linked into an fSELF `eboot.bin` with a clean-room `libc.prx`, registered through ShadowMountPlus. Titles may not `exit()`, have some libc imports resolve to nothing, and need a working `getaddrinfo`, `accept4` and `HOME`; each was found by a crash.
-- **The GPU:** ggml-vulkan on [PS5_Vulkan](https://github.com/mihawk-99/PS5_Vulkan)'s RADV with no Vulkan loader, and RADV's unified heap for the whole 12 GiB in one heap.
-- **The screen:** [ps5-homebrew-ui](https://github.com/blackbearreloaded/ps5-homebrew-ui) through ps5-opengl, in the same process as RADV (the two Mesa builds share 4,399 symbol names, so the GL stack is linked with only its API visible).
-- **Switching models:** unloading in place leaves about 5 GiB of the pool held, so the app restarts itself for each switch.
-- **HTTPS:** downloads use the system's own libSceHttp2 and libSceSsl, so the app carries no TLS library or certificates.
-- **What a title cannot do:** read sensors, see real free space (`statvfs` in a title is a stub), or start processes. ps5-exporter, a payload, covers the first two.
-
-## Building the app
-
-The app links llama.cpp with ggml-vulkan against [PS5_Vulkan](https://github.com/mihawk-99/PS5_Vulkan)'s RADV build. Set up PS5_Vulkan and its forks in `.deps/src` (`PS5_Vulkan`, `PS5_Mesa` and `PS5_PayloadSDK` at the revisions PS5_Vulkan pins), then:
+To build locally (Linux/WSL with `PS5_Vulkan` + `ps5-opengl` SDK):
 
 ```sh
-git clone --recursive https://github.com/abhi245y/PS5LM-Plus
-cd PS5LM
-(cd .deps/src/PS5_Vulkan && tools/setup-native-dependencies.sh && tools/build-radv.sh release && make app)
-scripts/build-app.sh             # build/app-ps5/title/PPSA99581
-scripts/release-app.sh           # build/release/ps5lm-plus-vX.Y.Z.zip and its .sha256
+git clone --recursive https://github.com/drix93/ps5-strata-lm
+cd ps5-strata-lm
+(cd .deps/src/PS5_Vulkan && tools/setup-native-dependencies.sh && tools/build-radv.sh release && make libc)
+PS5_EXPORTER_ELF=/path/to/ps5-exporter.elf scripts/build-app.sh   # build/app-ps5/title/PPSA99582
+scripts/release-app.sh                                            # zip, sha256, update-manifest.json
 ```
-
-From the PC, with the app on the console:
-
-```sh
-scripts/preview-app-ui.sh                       # render every screen to build/app-preview/*.png (Mesa, no console)
-PS5_HOST=<console IP> scripts/ps5lm-app.sh cycle # close, deploy, launch; also close|deploy|launch
-PS5_HOST=<console IP> scripts/ps5lm-app.sh press r1        # press a button on the console
-PS5_HOST=<console IP> scripts/ps5lm-app.sh screenshot out.bmp
-```
-
-The app closes itself on request (`/data/PS5LM/quit`), so nothing is killed while it draws. Launching uses [ps5-homebrew-dev-protocol](https://github.com/blackbearreloaded/ps5-homebrew-dev-protocol)'s launch payload, cloned into `.deps/src`. `/data/PS5LM/app-args.txt` (one argument per line) overrides the planner.
 
 | Path | What |
 |---|---|
-| `ps5/app` | the native app: dashboard, planner, store, downloads, llama-server on the GPU |
-| `third_party/llama.cpp` | upstream llama.cpp, pinned as a submodule |
-| `third_party/ps5-homebrew-ui` | the UI toolkit |
-| `patches/` | PS5 changes to llama.cpp, kept small (tool confinement, Anthropic system messages, ...) |
-| `ps5/compat`, `probes/` | the payload build's libc additions and memory probes (see [docs/PAYLOAD.md](docs/PAYLOAD.md)) |
-| `scripts/` | build, release, deploy and console tools |
-| `docs/` | [coding tools](docs/CLI.md), [models that fit](docs/MODELS.md), [console notes](docs/CONSOLE.md), [porting](docs/PORTING.md), [research](docs/RESEARCH.md), [plans](docs/plans) |
-
-## Versions and branches
-
-- Releases follow [semver](https://semver.org): tags `vX.Y.Z`, notes in [CHANGELOG.md](CHANGELOG.md), version set in `ps5/app/version.hpp` and shown on the dashboard. v0.1.x are the original PS5LM payload releases, by Mert Cobanov.
-- `main` is the integration branch. Each feature is built on its own branch (`feature/...`, `docs/...`, `research/...`) and merged into `main`.
-
-## Why llama.cpp
-
-Earlier PS5 LLM work hand-writes GPU kernels for one model at a time. PS5LM ports llama.cpp itself, so every architecture and every quantization llama.cpp supports comes along: Qwen, Llama, Mistral, Gemma, from 1-bit to 8-bit.
+| `ps5/app/` | native title: dashboard, planner, Strata NVMe hooks, web mirror (`:8082`), auto-updater, store |
+| `patches/` | PS5 patches to `llama.cpp` (including `0006` zero-RAM `DISK` MoE store, `pread` Engram & MTP) |
+| `probes/ioprobe/` | random 0.5–2 MiB NVMe read benchmark payload |
+| `scripts/` | build, release (manifest generator), deploy, and preview tools |
+| `third_party/` | pinned `llama.cpp` and `ps5-homebrew-ui` submodules |
+| `docs/` | [CLI / OpenCode / DSH](docs/CLI.md), [models & sizing](docs/MODELS.md), [console notes](docs/CONSOLE.md), [payload README](docs/PAYLOAD.md) |
 
 ## Credits
 
-- **[Mert Cobanov](https://github.com/cobanov)**, who created PS5LM ([cobanov/PS5LM](https://github.com/cobanov/PS5LM)): the llama.cpp port to the PS5, the payload and its library, the build scripts and the research PS5LM Plus started from.
-- [llama.cpp / ggml](https://github.com/ggml-org/llama.cpp), which does the actual work.
-- [PS5_Vulkan](https://github.com/mihawk-99/PS5_Vulkan) (Mihawk-99) for RADV on the PS5, and [ps5-homebrew-ui](https://github.com/blackbearreloaded/ps5-homebrew-ui), [ps5-opengl](https://github.com/blackbearreloaded/ps5-opengl) and ps5-homebrew-dev-protocol (BlackBearReloaded) for the app's screen and tooling.
-- [ps5-exporter](https://github.com/Marice/ps5-exporter) (Marice) for the sensors and drive space the app shows.
-- [ps5-payload-dev](https://github.com/ps5-payload-dev) (John Törnblom) for the SDK, the ELF loader, ftpsrv and klogsrv.
-- [PS5SX2](https://github.com/Swordpdf/PS5SX2), [ProsperoAI](https://github.com/blackbearreloaded/ProsperoAI) and [PS5_Vulkan](https://github.com/mihawk-99/PS5_Vulkan), whose notes on the console's memory and GPU this project leans on.
+- **[abhi245y](https://github.com/abhi245y/PS5LM-Plus)** — PS5LM Plus (native PS5 GPU title, Pulse dashboard, planner, model store, and download queue).
+- **[Mert Cobanov](https://github.com/cobanov/PS5LM)** — original PS5LM port, payload, and console research.
+- **[Mihawk-99](https://github.com/mihawk-99/PS5_Vulkan)** — RADV Vulkan 1.4 port (`PS5_Vulkan`, `PS5_Mesa`, `PS5_PayloadSDK`) and native title tooling.
+- **[BlackBearRevived](https://github.com/BlackBearRevived/ps5-opengl)** — `ps5-opengl`, `ps5-homebrew-ui`, and `ps5-homebrew-dev-protocol`.
+- **[Marice](https://github.com/Marice/ps5-exporter)** — `ps5-exporter` telemetry payload (compiled from `v0.3.2` source with FW `14.42` SDK offsets).
+- **[John Törnblom](https://github.com/ps5-payload-dev/sdk)** — `ps5-payload-dev` SDK, `elfldr`, `ftpsrv`, and `klogsrv`.
+- **[ggml-org / llama.cpp](https://github.com/ggml-org/llama.cpp)** — the inference engine underneath everything.
 
 ## Licence
 
-GPL-3.0-or-later, see [LICENSE](LICENSE). llama.cpp keeps its MIT licence. No Sony SDK files, keys, firmware or model weights are in this repository.
+GPL-3.0-or-later, see [LICENSE](LICENSE). `llama.cpp` keeps its MIT licence. No Sony SDK files, keys, firmware, or model weights are included in this repository.
 
-PS5LM Plus is not affiliated with Sony Interactive Entertainment or Alibaba. "PlayStation" and "PS5" are trademarks of Sony Interactive Entertainment.
+PS5LM Strata is not affiliated with Sony Interactive Entertainment or Alibaba. "PlayStation" and "PS5" are trademarks of Sony Interactive Entertainment.
