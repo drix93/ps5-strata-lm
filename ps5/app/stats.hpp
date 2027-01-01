@@ -47,10 +47,15 @@ struct Live {
     std::string model_label;
     std::string model_arch;
     std::string preset;      // "Qwen 3.8"
-    double      model_gib = 0;
-    uint32_t    ctx       = 0;
+    double      model_gib     = 0;
+    double      moe_cache_gib = 0;  // GPU MoE expert cache budget (Strata NVMe mode)
+    double      moe_cache_pct = 0;  // % of trunk routed experts cached in GDDR6
+    uint64_t    moe_hits      = 0;
+    uint64_t    moe_misses    = 0;
+    float       moe_hit_rate  = -1; // 0..100 when Strata MoE cache is active
+    uint32_t    ctx           = 0;
     std::string kv_type;
-    double      kv_gib    = 0;
+    double      kv_gib        = 0;
     std::string model_file;              // full path
     std::string plan;                    // the planner's line
     std::vector<std::string> args;       // llama-server's arguments

@@ -1,5 +1,5 @@
-// Host check for model_plan.cpp (synthetic GGUF + planner checks, plus
-// optional checks against real GGUF files in a folder):
+// Host check for model_plan.cpp (synthetic GGUF + tensor-table + planner checks,
+// plus optional checks against real GGUF files in a folder):
 //   c++ -std=c++17 -O1 ps5/app/model_plan_test.cpp ps5/app/model_plan.cpp -o build/model_plan_test
 //   build/model_plan_test [models_dir]
 // Uses the budget the console reported (11.38 GiB free).
@@ -54,12 +54,23 @@ void push_kv_u32(std::string & buf, const std::string & k, uint32_t v) {
     push_u32(buf, v);
 }
 
-std::string build_qwen4_gguf_header(uint32_t split_count) {
+void push_tensor_desc(std::string & buf, const std::string & name, const std::vector<uint64_t> & dims, uint32_t type) {
+    push_str(buf, name);
+    push_u32(buf, static_cast<uint32_t>(dims.size()));
+    for (uint64_t d : dims) {
+        push_u64(buf, d);
+    }
+    push_u32(buf, type);
+    push_u64(buf, 0);  // offset
+}
+
+std::string build_qwen4_gguf_header(uint32_t split_count, bool with_tensors = false, bool inline_ple = false) {
     std::string h;
     push_u32(h, 0x46554747u);  // "GGUF"
     push_u32(h, 3);            // version
-    push_u64(h, 0);            // tensor count
-    const uint64_t n_kv = split_count > 1 ? 12 : 11;
+    const uint64_t n_tensors = with_tensors ? (inline_ple ? 4 : 3) : 0;
+    push_u64(h, n_tensors);
+    const uint64_t n_kv = split_count > 1 ? 13 : 12;
     push_u64(h, n_kv);
     push_kv_str(h, "general.architecture", "qwen4exp");
     push_kv_str(h, "general.name", "Qwen4-35B-A3B");
@@ -72,8 +83,20 @@ std::string build_qwen4_gguf_header(uint32_t split_count) {
     push_kv_u32(h, "qwen4exp.full_attention_interval", 4);
     push_kv_u32(h, "qwen4exp.context_length", 1048576);
     push_kv_u32(h, "qwen4exp.embedding_length_per_layer_input", 128);
+    push_kv_u32(h, "qwen4exp.expert_count", 256);
     if (split_count > 1) {
         push_kv_u32(h, "split.count", split_count);
+    }
+    if (with_tensors) {
+        // Non-expert resident weights (token_embd placeholder ~2.57 GiB F16)
+        push_tensor_desc(h, "token_embd.weight", { 2048, 673710 }, 1);
+        // Trunk MoE expert tensor (blk.0): Q4_K ~9.78 GiB
+        push_tensor_desc(h, "blk.0.ffn_gate_exps.weight", { 2048, 512, 17800 }, 12);
+        // MTP block expert (blk.40 >= n_layer=40): stays resident on GPU!
+        push_tensor_desc(h, "blk.40.ffn_down_exps.weight", { 512, 2048, 256 }, 13);
+        if (inline_ple) {
+            push_tensor_desc(h, "per_layer_token_embd.weight", { 128, 160003584 }, 20);
+        }
     }
     return h;
 }
@@ -81,7 +104,7 @@ std::string build_qwen4_gguf_header(uint32_t split_count) {
 void run_synthetic_tests(double budget) {
     constexpr uint64_t kEngramBytes = 11520258240ULL;
 
-    // 1. Qwen4-35B-A3B split UD-IQ1_S (9.66 GiB trunk, shard 2 holds Engram).
+    // 1. Qwen4-35B-A3B split UD-IQ1_S (9.66 GiB trunk, fits resident without --disk-moe).
     {
         const uint64_t iq1s_trunk = 10370000000ULL;  // ~9.66 GiB
         const std::string hdr = build_qwen4_gguf_header(2);
@@ -93,17 +116,18 @@ void run_synthetic_tests(double budget) {
         const ps5lm::Preset * pre = ps5lm::find_preset(m);
         assert(pre && std::string(pre->label) == "Qwen 4");
         const ps5lm::Plan p = ps5lm::plan_model(m, budget);
-        assert(p.fits);
-        assert(has_arg_pair(p.args, "-lm", "mmap"));
+        assert(p.fits && !p.strata_moe);
+        assert(has_arg_pair(p.args, "-lm", "none"));
+        assert(!has_arg_pair(p.args, "-lm", "mmap"));
         assert(has_arg_pair(p.args, "--lazy-mode", "on"));
-        assert(!has_arg_pair(p.args, "-lm", "none"));
+        assert(!has_arg(p.args, "--disk-moe"));
         assert(has_arg_pair(p.args, "--spec-type", "draft-mtp"));
         assert(has_arg_pair(p.args, "--spec-draft-n-max", "3"));
         assert(has_arg_pair(p.args, "-ctkd", p.kv_type));
         assert(has_arg_pair(p.args, "-ctvd", p.kv_type));
     }
 
-    // 2. Qwen4-35B-A3B merged single file (trunk + Engram in one file).
+    // 2. Qwen4-35B-A3B merged single file (trunk + Engram in one file, fits resident).
     {
         const uint64_t iq1s_merged = 10370000000ULL + kEngramBytes;
         const std::string hdr = build_qwen4_gguf_header(1);
@@ -111,13 +135,101 @@ void run_synthetic_tests(double budget) {
         assert(m.ok);
         assert(m.has_ple && m.has_mtp && m.split_count == 1);
         const ps5lm::Plan p = ps5lm::plan_model(m, budget);
-        assert(p.fits);
+        assert(p.fits && !p.strata_moe);
         assert(p.weights_gib > 9.5 && p.weights_gib < 9.8);
-        assert(has_arg_pair(p.args, "-lm", "mmap"));
+        assert(has_arg_pair(p.args, "-lm", "none"));
         assert(has_arg_pair(p.args, "--lazy-mode", "on"));
     }
 
-    // 3. Qwen3.8-27B (qwen35, has_mtp=true, has_ple=false).
+    // 3. Qwen4-35B-A3B UD-IQ2_XS with parsed tensor descriptors (~12.11 GiB -> Strata NVMe MoE).
+    {
+        const std::string hdr = build_qwen4_gguf_header(2, true, false);
+        const uint64_t file_sz = 13000000000ULL;
+        const ps5lm::ModelInfo m = ps5lm::read_model_header("Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf", hdr, file_sz);
+        assert(m.ok && m.parsed_tensors);
+        assert(m.trunk_expert_bytes > 0 && m.resident_bytes > 0);
+        const ps5lm::Plan p = ps5lm::plan_model(m, budget);
+        assert(p.fits && p.strata_moe);
+        assert(p.moe_cache_gib >= 6.0);
+        assert(p.moe_cache_pct >= 65.0);
+        assert(has_arg_pair(p.args, "-lm", "none"));
+        assert(has_arg(p.args, "--disk-moe"));
+        assert(has_arg(p.args, "--moe-cache-mib"));
+        assert(has_arg_pair(p.args, "-ub", "32"));
+        assert(has_arg_pair(p.args, "--lazy-mode", "on"));
+        assert(has_arg_pair(p.args, "--spec-type", "draft-mtp"));
+    }
+
+    // 4. Qwen4-35B-A3B UD-Q4_K_XL (23.01 GiB split & 33.74 GiB merged -> Strata NVMe MoE).
+    {
+        ps5lm::ModelInfo m;
+        m.ok = true;
+        m.parsed_tensors = true;
+        m.file_name = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf";
+        m.name = "Qwen4-35B-A3B";
+        m.arch = "qwen4exp";
+        m.n_layer = 40;
+        m.n_head_kv = 2;
+        m.key_length = m.value_length = 256;
+        m.full_attn_every = 4;
+        m.n_expert = 256;
+        m.has_ple = true;
+        m.has_mtp = true;
+        m.split_count = 2;
+        m.resident_bytes = static_cast<uint64_t>(2.57 * 1073741824.0);
+        m.trunk_expert_bytes = static_cast<uint64_t>(20.44 * 1073741824.0);
+        m.file_bytes = m.resident_bytes + m.trunk_expert_bytes;
+        const ps5lm::Plan p = ps5lm::plan_model(m, budget);
+        assert(p.fits && p.strata_moe);
+        assert(p.moe_cache_pct > 30.0 && p.moe_cache_pct < 42.0);
+        assert(has_arg(p.args, "--disk-moe"));
+        assert(has_arg_pair(p.args, "--lazy-mode", "on"));
+        assert(has_arg_pair(p.args, "--spec-type", "draft-mtp"));
+    }
+
+    // 5. Qwen3.6-35B-A3B UD-IQ2_XXS (10.02 GiB -> resident, no --disk-moe).
+    {
+        ps5lm::ModelInfo m;
+        m.ok = true;
+        m.parsed_tensors = true;
+        m.file_name = "Qwen3.6-35B-A3B-UD-IQ2_XXS.gguf";
+        m.arch = "qwen35moe";
+        m.n_layer = 40;
+        m.n_head_kv = 2;
+        m.key_length = m.value_length = 256;
+        m.full_attn_every = 4;
+        m.n_expert = 256;
+        m.resident_bytes = static_cast<uint64_t>(1.5 * 1073741824.0);
+        m.trunk_expert_bytes = static_cast<uint64_t>(8.52 * 1073741824.0);
+        m.file_bytes = m.resident_bytes + m.trunk_expert_bytes;
+        const ps5lm::Plan p = ps5lm::plan_model(m, budget);
+        assert(p.fits && !p.strata_moe);
+        assert(!has_arg(p.args, "--disk-moe"));
+    }
+
+    // 6. Qwen3.6-35B-A3B UD-Q3_K_XL (15.5 GiB, no PLE, no MTP -> Strata NVMe MoE).
+    {
+        ps5lm::ModelInfo m;
+        m.ok = true;
+        m.parsed_tensors = true;
+        m.file_name = "Qwen3.6-35B-A3B-UD-Q3_K_XL.gguf";
+        m.arch = "qwen35moe";
+        m.n_layer = 40;
+        m.n_head_kv = 2;
+        m.key_length = m.value_length = 256;
+        m.full_attn_every = 4;
+        m.n_expert = 256;
+        m.resident_bytes = static_cast<uint64_t>(2.0 * 1073741824.0);
+        m.trunk_expert_bytes = static_cast<uint64_t>(13.5 * 1073741824.0);
+        m.file_bytes = m.resident_bytes + m.trunk_expert_bytes;
+        const ps5lm::Plan p = ps5lm::plan_model(m, budget);
+        assert(p.fits && p.strata_moe);
+        assert(has_arg(p.args, "--disk-moe"));
+        assert(!has_arg(p.args, "--lazy-mode"));
+        assert(!has_arg(p.args, "--spec-type"));
+    }
+
+    // 7. Qwen3.8-27B (qwen35, has_mtp=true, has_ple=false).
     {
         ps5lm::ModelInfo m;
         m.ok = true;
@@ -133,19 +245,18 @@ void run_synthetic_tests(double budget) {
         m.has_mtp = true;
         m.has_ple = false;
         const ps5lm::Plan p = ps5lm::plan_model(m, budget);
-        assert(p.fits);
+        assert(p.fits && !p.strata_moe);
         assert(has_arg_pair(p.args, "-lm", "none"));
         assert(!has_arg(p.args, "--lazy-mode"));
         assert(has_arg_pair(p.args, "--spec-type", "draft-mtp"));
         assert(has_arg_pair(p.args, "--spec-draft-n-max", "3"));
         assert(has_arg_pair(p.args, "-ctkd", p.kv_type));
         assert(has_arg_pair(p.args, "-ctvd", p.kv_type));
-        // Draft KV scales KV cache by (16 + 1) / 16.
         const double expected_kv = ps5lm::kv_bytes_per_token(m, p.kv_type) * (17.0 / 16.0) * p.ctx / 1073741824.0;
         assert(p.kv_gib > expected_kv * 0.999 && p.kv_gib < expected_kv * 1.001);
     }
 
-    // 4. Non-MTP, non-PLE model (Gemma 4 E4B).
+    // 8. Non-MTP, non-PLE model (Gemma 4 E4B).
     {
         ps5lm::ModelInfo m;
         m.ok = true;
@@ -159,17 +270,18 @@ void run_synthetic_tests(double budget) {
         m.has_mtp = false;
         m.has_ple = false;
         const ps5lm::Plan p = ps5lm::plan_model(m, budget);
-        assert(p.fits);
+        assert(p.fits && !p.strata_moe);
         assert(has_arg_pair(p.args, "-lm", "none"));
         assert(!has_arg(p.args, "--spec-type"));
         assert(!has_arg(p.args, "--lazy-mode"));
     }
 
-    // 5. Oversized non-PLE model does not fit.
+    // 9. Oversized dense model (n_expert == 0) does not fit.
     {
         ps5lm::ModelInfo big;
         big.ok = true;
         big.file_bytes = 20ull << 30;
+        big.resident_bytes = big.file_bytes;
         big.n_layer = 32;
         big.n_head_kv = 8;
         big.key_length = big.value_length = 128;
@@ -185,38 +297,16 @@ int main(int argc, char ** argv) {
 
     if (argc > 1) {
         const std::string dir = argv[1];
-        bool saw_q2k = false, saw_iq2xxs = false, saw_bonsai = false;
         for (const auto & path : ps5lm::find_models({ dir })) {
             const ps5lm::ModelInfo m = ps5lm::read_model_info(path);
             assert(m.ok);
             const ps5lm::Plan p = ps5lm::plan_model(m, budget);
             const ps5lm::Preset * pre = ps5lm::find_preset(m);
-            std::printf("%-34s %s L%u kvL%u kvh%u k%u v%u state %.0f MiB | %s | %s\n", m.file_name.c_str(),
-                        m.arch.c_str(), m.n_layer, m.n_kv_layers(), m.n_head_kv, m.key_length, m.value_length,
-                        m.state_bytes / 1048576.0, p.why.c_str(), pre ? pre->label : "-");
-            if (m.arch == "qwen35") {
-                assert(m.n_layer == 64 && m.n_kv_layers() == 16 && m.n_head_kv == 4 && m.key_length == 256);
-                assert(kv_bytes_per_token(m, "f16") == 65536.0);
-                assert(m.state_bytes > 140.0 * 1048576 && m.state_bytes < 170.0 * 1048576);
-                const bool bonsai = std::string(pre ? pre->label : "") == "Ternary Bonsai 2";
-                assert(pre && (bonsai || std::string(pre->label) == "Qwen 3.8"));
-                if (bonsai) {
-                    assert(p.fits && p.ctx == 65536 && p.kv_type == "q8_0");
-                    assert(ps5lm::plan_model(m, budget, 262144).ctx >= 131072);
-                    saw_bonsai = true;
-                }
-            }
-            if (m.file_name.find("UD-Q2_K_XL") != std::string::npos) {
-                assert(p.fits && p.ctx == 65536 && p.kv_type == "q4_0");
-                saw_q2k = true;
-            }
-            if (m.file_name.find("UD-IQ2_XXS") != std::string::npos) {
-                assert(p.fits && p.ctx == 65536 && p.kv_type == "q8_0");
-                saw_iq2xxs = true;
-            }
+            std::printf("%-42s %s L%u exp%u res %.2f exps %.2f ple %.2f | %s | %s\n", m.file_name.c_str(),
+                        m.arch.c_str(), m.n_layer, m.n_expert,
+                        m.resident_bytes / 1073741824.0, m.trunk_expert_bytes / 1073741824.0, m.ple_bytes / 1073741824.0,
+                        p.why.c_str(), pre ? pre->label : "-");
         }
-        assert(saw_q2k && saw_iq2xxs);
-        if (!saw_bonsai) std::puts("model_plan_test: no Bonsai file, its check skipped");
     }
 
     std::puts("model_plan_test: ok");

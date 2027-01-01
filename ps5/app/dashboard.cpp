@@ -1146,10 +1146,20 @@ void Dashboard::draw_content(gfx::DrawList & list, int tile, const Rect & r, flo
                      r.y + 104, 34, kInk);
             ui::text(list, f.regular, f.regular.font->fit(name, 20, width), r.x + kPad, r.y + 138, 20,
                      kInk.with_alpha(kMuted));
+            std::string arch_val = L.model_arch.empty() ? std::string(kDash) : L.model_arch;
+            if (L.moe_cache_gib > 0) {
+                char buf[48];
+                if (L.moe_hit_rate >= 0) {
+                    std::snprintf(buf, sizeof(buf), "%.1f%% hit", L.moe_hit_rate);
+                } else {
+                    std::snprintf(buf, sizeof(buf), "Strata %.0f%%", L.moe_cache_pct);
+                }
+                arch_val = buf;
+            }
             const std::string rows[3][2] = {
                 { "SIZE", gib(L.model_gib) + " GiB" },
                 { "CONTEXT", L.ctx ? std::to_string(L.ctx / 1024) + "k, " + L.kv_type : std::string(kDash) },
-                { "ARCH", L.model_arch.empty() ? std::string(kDash) : L.model_arch },
+                { L.moe_cache_gib > 0 ? "EXPERTS" : "ARCH", arch_val },
             };
             for (int k = 0; k < 3; ++k) {
                 const float y = r.y + 196 + k * 46.0f;
@@ -1389,12 +1399,22 @@ void Dashboard::draw_details(gfx::DrawList & list, std::uint32_t glass) const {
     std::snprintf(text, sizeof(text), "%s GiB", gib(L.model_gib).c_str());
     std::string ctx = L.ctx ? std::to_string(L.ctx / 1024) + "k tokens" : std::string(kDash);
     std::string cache = L.kv_type.empty() ? std::string(kDash) : L.kv_type + ", " + gib(L.kv_gib) + " GiB";
+    std::string preset_val = L.preset.empty() ? std::string("None") : L.preset;
+    if (L.moe_cache_gib > 0) {
+        char buf[64];
+        if (L.moe_hit_rate >= 0) {
+            std::snprintf(buf, sizeof(buf), "%.1fG (%.0f%%) · %.1f%% hit", L.moe_cache_gib, L.moe_cache_pct, L.moe_hit_rate);
+        } else {
+            std::snprintf(buf, sizeof(buf), "Strata %.1fG (%.0f%%)", L.moe_cache_gib, L.moe_cache_pct);
+        }
+        preset_val = buf;
+    }
     const std::string facts[][2] = {
         { "SIZE", text },
         { "ARCHITECTURE", L.model_arch.empty() ? std::string(kDash) : L.model_arch },
         { "CONTEXT", ctx },
         { "KV CACHE", cache },
-        { "PRESET", L.preset.empty() ? std::string("None") : L.preset },
+        { L.moe_cache_gib > 0 ? "STRATA CACHE" : "PRESET", preset_val },
     };
     const float lx = panel.x + 56, lw = 400;
     for (int k = 0; k < 5; ++k) {

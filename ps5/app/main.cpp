@@ -773,10 +773,12 @@ struct Models {
         model_part.args        = p.args;
         model_part.model_arch  = m.arch;
         model_part.preset      = pre ? pre->label : "";
-        model_part.model_gib   = m.file_bytes / 1073741824.0;
-        model_part.ctx         = p.ctx;
-        model_part.kv_type     = p.kv_type;
-        model_part.kv_gib      = p.kv_gib;
+        model_part.model_gib     = p.weights_gib + p.moe_cache_gib;
+        model_part.moe_cache_gib = p.moe_cache_gib;
+        model_part.moe_cache_pct = p.moe_cache_pct;
+        model_part.ctx           = p.ctx;
+        model_part.kv_type       = p.kv_type;
+        model_part.kv_gib        = p.kv_gib;
         return p.fits ? p.args : std::vector<std::string>{};
     }
 
@@ -1107,6 +1109,7 @@ int main(int, char **) {
     set_dir(data.rfind("closed", 0) == 0 ? "/download0/PS5LM" : "/data/PS5LM");
     mkdir(kDir.c_str(), 0777);
     mkdir(kModels.c_str(), 0777);
+    mkdir((kDir + "/profiles").c_str(), 0777);
     // stdout and stderr to a file the PC can fetch over FTP.
     if (std::freopen(kLog.c_str(), "w", stdout) != nullptr) {
         setvbuf(stdout, nullptr, _IOLBF, 0);

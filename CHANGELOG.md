@@ -5,6 +5,27 @@ Versions follow [semver](https://semver.org). The app's version is set in
 `v<version>` and ships `ps5lm-plus-v<version>.zip` (see `scripts/release-app.sh`).
 v0.1.x are the original PS5LM payload releases by Mert Cobanov.
 
+## [0.10.0]
+
+### Added
+- **Strata NVMe MoE Expert Cache (`patches/0006-ps5-strata-disk-moe-and-ple.patch`)**: zero-RAM
+  `DISK` tensor buffer type backed by a single-thread serialized `O_DIRECT` `pread` engine
+  (`llama-disk-store.{h,cpp}`) with a 4 KiB-aligned reusable bounce buffer and automatic buffered
+  fallback — tuned directly from real PS5 `/data` NVMe probe measurements (`1,763 MB/s` seq 8 MiB,
+  `1,118 MB/s` random 2 MiB @ 1 thread vs `222 MB/s` @ 4 threads).
+- **Zero-`mmap` Qwen4 Engram (`per_layer_token_embd.weight`)**: streamed on demand via `pread` into
+  a fixed 262K-row (~18–22 MiB) direct-mapped cache so `--lazy-mode on` runs natively on PS5 titles
+  without `mmap`.
+- **Strata `STRP` v1 expert profile pre-warming and learning**: loads companion
+  `expert-profile-learned.bin` or `/data/PS5LM/profiles/<stem>.strp` sorted by file offset for
+  sequential NVMe startup warming, and periodically saves updated rankings every 256 decoded tokens
+  and on unload.
+- Prometheus counters (`moe_cache_hits_total`, `moe_cache_misses_total`,
+  `moe_cache_bytes_read_total`) and live cache hit-rate display on the TV dashboard.
+- Full GGUF tensor-table parsing in `model_plan.cpp` so oversized MoE GGUFs (`Qwen4-35B-A3B`
+  `UD-IQ2_XXS`..`UD-Q4_K_XL`, `Qwen3.6-35B-A3B` `UD-Q3_K_XL`) automatically plan with `--disk-moe`,
+  `--moe-cache-mib`, `-lm none`, `-ub 32`, and MTP draft head on GPU.
+
 ## [0.9.0]
 
 ### Changed

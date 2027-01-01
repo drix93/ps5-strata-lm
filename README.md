@@ -68,8 +68,9 @@ For comparison, the 27B on the CPU as a payload, streamed from disk, made about 
 
 **Under the hood**
 
-- **Planner:** picks the longest context and the best KV cache type that fit the memory free, per model.
-- **Presets:** sampling settings for Qwen 3.5/3.6/3.8, Gemma 4, gpt-oss, Granite, Nemotron, Mistral and Llama.
+- **Planner:** picks the longest context and the best KV cache type that fit the memory free, per model. Oversized MoE models (`Qwen4-35B-A3B`, `Qwen3.6-35B-A3B`) automatically activate **Strata NVMe MoE caching** (`--disk-moe` + `--moe-cache-mib` + `pread` Engram, zero `mmap`), tuned to measured PS5 `/data` NVMe speeds (`1,763 MB/s` seq 8 MiB, `1,118 MB/s` random 2 MiB @ 1 thread vs `222 MB/s` @ 4 threads). Drop an optional `expert-profile-learned.bin` (`STRP` v1) beside the GGUF to pre-warm hot experts sequentially at startup; updated rankings auto-save to `/data/PS5LM/profiles/`.
+- **LAN API for PC harnesses:** `http://<console IP>:8081/v1` (OpenAI Chat/Responses) and `http://<console IP>:8081` (Anthropic Messages) run completely off your PC's GPU VRAM.
+- **Presets:** sampling settings for Qwen 3.5/3.6/3.8/4, Gemma 4, gpt-oss, Granite, Nemotron, Mistral and Llama.
 - **Sensors and storage:** a title may not read the temperature, fan or power sensors, or the real free space of a drive, so the app carries [ps5-exporter](https://github.com/Marice/ps5-exporter) and hands it to elfldr when it is not running.
 
 ## What you need

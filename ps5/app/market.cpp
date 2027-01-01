@@ -143,11 +143,11 @@ void Market::open_repo(int index) {
                     f.sha256 = e["lfs"].value("oid", std::string());
                     f.bytes = e["lfs"].value("size", f.bytes);
                 }
-                // Before the header is read: fits if the weights and the
-                // planner's smallest reserve do.
-                f.fits = f.bytes / 1073741824.0 + 1.0 <= budget_gib_ ? -1 : 0;
+                // Before the header is read: allow oversized MoE GGUFs up to 40 GiB so
+                // the 16 MiB header probe can evaluate Strata NVMe MoE cache fit.
+                f.fits = f.bytes / 1073741824.0 <= 40.0 ? -1 : 0;
                 if (f.fits == 0) {
-                    f.plan = "too big: the weights alone need more than is free";
+                    f.plan = "too big: over 40 GiB";
                 }
                 files.push_back(f);
             }

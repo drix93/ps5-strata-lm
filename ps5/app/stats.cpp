@@ -269,16 +269,21 @@ Live StatsCollector::snapshot() {
 
 void StatsCollector::set_model(const Live & m) {
     std::lock_guard<std::mutex> lock(mutex_);
-    live_.model_label = m.model_label;
-    live_.model_arch  = m.model_arch;
-    live_.preset      = m.preset;
-    live_.model_gib   = m.model_gib;
-    live_.ctx         = m.ctx;
-    live_.kv_type     = m.kv_type;
-    live_.kv_gib      = m.kv_gib;
-    live_.model_file  = m.model_file;
-    live_.plan        = m.plan;
-    live_.args        = m.args;
+    live_.model_label   = m.model_label;
+    live_.model_arch    = m.model_arch;
+    live_.preset        = m.preset;
+    live_.model_gib     = m.model_gib;
+    live_.moe_cache_gib = m.moe_cache_gib;
+    live_.moe_cache_pct = m.moe_cache_pct;
+    live_.moe_hits      = 0;
+    live_.moe_misses    = 0;
+    live_.moe_hit_rate  = -1;
+    live_.ctx           = m.ctx;
+    live_.kv_type       = m.kv_type;
+    live_.kv_gib        = m.kv_gib;
+    live_.model_file    = m.model_file;
+    live_.plan          = m.plan;
+    live_.args          = m.args;
 }
 
 void StatsCollector::set_models(const std::vector<ModelRow> & rows) {
@@ -431,6 +436,13 @@ void StatsCollector::run() {
             }
             live_.tokens        = (uint64_t) tokens;
             live_.prompt_tokens = (uint64_t) metric(m, "prompt_tokens_total");
+            const uint64_t mhits   = (uint64_t) metric(m, "moe_cache_hits_total");
+            const uint64_t mmisses = (uint64_t) metric(m, "moe_cache_misses_total");
+            if (mhits + mmisses > 0) {
+                live_.moe_hits     = mhits;
+                live_.moe_misses   = mmisses;
+                live_.moe_hit_rate = (float) (100.0 * (double) mhits / (double) (mhits + mmisses));
+            }
             if (last_working && !working && tokens > last_tokens) {
                 live_.requests++;  // a reply finished
             }

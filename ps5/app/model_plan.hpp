@@ -1,11 +1,10 @@
-// Model plans for the PS5LM app: what is in a GGUF, and the llama-server
-// arguments that fit it on the console's GPU.
+// Model plans for the PS5LM Strata app: what is in a GGUF, and the
+// llama-server arguments that fit it on the console's GPU.
 //
-// A plan picks the longest context and the best KV cache type that fit the
-// device memory left after the weights, from the model's own metadata (only
-// attention layers keep a KV cache; hybrid models such as Qwen 3.5/3.8 keep
-// one in four, and their recurrent layers a fixed state). Known models add
-// their recommended sampling from the preset table.
+// A plan parses the GGUF header (and tensor descriptors when available) to
+// split resident weights from routed trunk MoE experts and lazy PLE/Engram
+// tables. Models that fit in GDDR6 run resident; larger MoE models activate
+// Strata NVMe streaming (--disk-moe + --moe-cache-mib + pread Engram).
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
@@ -21,21 +20,27 @@ struct ModelInfo {
     std::string file_name;
     std::string name;   // general.name, or the file name
     std::string arch;   // general.architecture
-    uint64_t    file_bytes      = 0;
-    uint32_t    n_layer         = 0;
-    uint32_t    n_head_kv       = 0;
-    uint32_t    key_length      = 0;   // per KV head
-    uint32_t    value_length    = 0;
-    uint32_t    full_attn_every = 1;   // 1: every layer is attention
-    uint32_t    n_ctx_train     = 0;
-    uint32_t    n_expert        = 0;   // 0: dense
-    uint64_t    state_bytes     = 0;   // recurrent state, all layers (f32)
-    bool        has_ple         = false;  // Per-Layer Embedding / Engram table (e.g. Qwen4)
-    bool        has_mtp         = false;  // built-in Multi-Token Prediction draft head
-    uint32_t    split_count     = 1;      // split.count GGUF key (1 for single-file GGUFs)
-    std::string mmproj;                // a vision projector beside the model, or empty
-    uint64_t    mmproj_bytes    = 0;
-    bool        ok              = false;
+    uint64_t    file_bytes         = 0;
+    uint64_t    resident_bytes     = 0;  // non-expert trunk + MTP + embeddings/output
+    uint64_t    trunk_expert_bytes = 0;  // blk.<il>.ffn_*_exps.weight where il < n_layer
+    uint64_t    ple_bytes          = 0;  // per_layer_token_embd.weight if present in this file
+    bool        parsed_tensors     = false;
+    uint32_t    n_layer            = 0;
+    uint32_t    n_head_kv          = 0;
+    uint32_t    key_length         = 0;   // per KV head
+    uint32_t    value_length       = 0;
+    uint32_t    full_attn_every    = 1;   // 1: every layer is attention
+    uint32_t    n_ctx_train        = 0;
+    uint32_t    n_expert           = 0;   // 0: dense
+    uint64_t    state_bytes        = 0;   // recurrent state, all layers (f32)
+    bool        has_ple            = false;  // Per-Layer Embedding / Engram table (e.g. Qwen4)
+    bool        has_mtp            = false;  // built-in Multi-Token Prediction draft head
+    uint32_t    split_count        = 1;      // split.count GGUF key (1 for single-file GGUFs)
+    std::string expert_profile_load;         // optional STRP v1 profile to pre-warm cache
+    std::string expert_profile_save;         // optional STRP v1 profile output path
+    std::string mmproj;                      // a vision projector beside the model, or empty
+    uint64_t    mmproj_bytes       = 0;
+    bool        ok                 = false;
     std::string error;
 
     uint32_t n_kv_layers() const { return full_attn_every > 1 ? n_layer / full_attn_every : n_layer; }
@@ -67,14 +72,17 @@ const std::vector<Preset> & presets();
 const Preset * find_preset(const ModelInfo & m);
 
 struct Plan {
-    bool        fits = false;
-    uint32_t    ctx  = 0;
+    bool        fits          = false;
+    bool        strata_moe    = false;  // true when trunk MoE experts stream from NVMe (--disk-moe)
+    uint32_t    ctx           = 0;
     std::string kv_type;      // cache type for K and V
-    double      weights_gib  = 0;
-    double      kv_gib       = 0;
-    double      state_gib    = 0;
-    double      reserve_gib  = 0;   // compute buffers and the CPU side
-    double      total_gib    = 0;
+    double      weights_gib   = 0;
+    double      moe_cache_gib = 0;      // GPU expert cache size (when strata_moe is true)
+    double      moe_cache_pct = 0;      // % of trunk routed experts held in GPU cache
+    double      kv_gib        = 0;
+    double      state_gib     = 0;
+    double      reserve_gib   = 0;      // compute buffers and the CPU side
+    double      total_gib     = 0;
     std::string why;          // one line for the UI
     std::vector<std::string> args;  // full llama-server arguments
 };
