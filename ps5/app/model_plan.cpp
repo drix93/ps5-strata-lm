@@ -559,8 +559,8 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
     // single-thread O_DIRECT pread into a pooled GDDR6 ClassLRU+CRF expert cache.
     if (!p.fits && m.n_expert >= 8 && m.trunk_expert_bytes > 0) {
         const double base_weights_gib = (m.resident_bytes + m.mmproj_bytes) / kGiB;
-        const double strata_reserve   = 1.20 + p.state_gib
-            + (m.has_mtp ? 0.15 : 0.0)
+        const double strata_reserve   = 1.65 + p.state_gib
+            + (m.has_mtp ? 0.25 : 0.0)
             + (m.has_ple ? 0.05 : 0.0)
             + (m.mmproj.empty() ? 0.0 : 0.25);
         const double trunk_exp_gib    = m.trunk_expert_bytes / kGiB;

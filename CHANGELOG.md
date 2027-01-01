@@ -18,14 +18,9 @@ v0.1.x are the original PS5LM payload releases by Mert Cobanov.
   **Auto-sleep while generating**.
 - **Headless Boot (`settings.{hpp,cpp}`, `main.cpp`)**: opt-in toggle skipping `Display::open()`
   and the OpenGL renderer on launch to reclaim `~420 MiB` of direct GDDR6 memory for the Strata
-  MoE cache (`~78%` cached experts on `Qwen4-35B-A3B-UD-IQ2_XS`). Restorable anytime via
-  DualSense `Options`, the `:8082` web dashboard, or a `wake-tv` file in `/data/PS5LM` or
-  `/data/ps5-drive`.
-
-### Changed
-- **Tighter `strata_reserve` (`model_plan.cpp`)**: recalibrated reserve (`1.20 GiB` base + `0.15 GiB`
-  MTP) reclaiming `~561 MiB` (`68%` → `~74%` experts on TV mode, `~78%` headless) while preserving
-  `~415 MiB` headroom below the `v0.10.0` OOM threshold.
+  MoE cache (`~72%` cached experts on `Qwen4-35B-A3B-UD-IQ2_XS` at `32k q8_0`, `~75%` with `q4_0`
+  KV) while keeping the proven `1.65 + 0.25` unified reserve. Restorable anytime via DualSense
+  `Options`, the `:8082` web dashboard, or a `wake-tv` file in `/data/PS5LM` or `/data/ps5-drive`.
 
 ### Fixed
 - **False `ready` status during loading (`stats.cpp`)**: check for `llamacpp:` in `/metrics`

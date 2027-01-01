@@ -229,7 +229,7 @@ void run_synthetic_tests(double budget) {
         const ps5lm::Plan p = ps5lm::plan_model(m, 11.59, 32768);
         assert(p.fits && p.strata_moe);
         assert(p.kv_gib > 0.44 && p.kv_gib < 0.48);
-        assert(p.moe_cache_gib >= 6.8 && p.moe_cache_gib <= 7.2);
+        assert(p.moe_cache_gib >= 6.2 && p.moe_cache_gib <= 6.8);
     }
 
     // 4c. Real-hardware Qwen4-35B-A3B UD-IQ2_XS 32k headless regression (budget = 12.00 GiB).
@@ -256,7 +256,7 @@ void run_synthetic_tests(double budget) {
         m.file_bytes = m.resident_bytes + m.trunk_expert_bytes;
         const ps5lm::Plan p = ps5lm::plan_model(m, 12.00, 32768);
         assert(p.fits && p.strata_moe);
-        assert(p.moe_cache_gib >= 7.2 && p.moe_cache_gib <= 7.6);
+        assert(p.moe_cache_gib >= 6.7 && p.moe_cache_gib <= 7.1);
     }
 
     // 5. Qwen3.6-35B-A3B UD-IQ2_XXS (10.02 GiB -> resident, no --disk-moe).
