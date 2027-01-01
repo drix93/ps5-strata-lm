@@ -333,6 +333,7 @@ jobs:
             build/release/update-manifest.json \
             build/release/eboot.bin \
             build/release/param.json \
+            build/release/icon0.png \
             build/release/ps5-exporter.elf \
             build/release/ps5-exporter-NOTICE.txt \
             probes/ioprobe/ioprobe.elf \
