@@ -162,6 +162,13 @@ void ensure_parent_dir(const std::string & path) {
         return;
     }
     const std::string dir = path.substr(0, slash);
+    std::string cur;
+    for (size_t i = 0; i < dir.size(); ++i) {
+        cur.push_back(dir[i]);
+        if (dir[i] == '/' && cur.size() > 1) {
+            mkdir(cur.c_str(), 0777);
+        }
+    }
     mkdir(dir.c_str(), 0777);
 }
 
