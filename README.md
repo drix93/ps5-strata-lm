@@ -22,6 +22,21 @@
 
 A payload gets about 6 GiB of memory and no GPU. A native app (a title) gets the console's 12 GiB of direct memory and the GPU, so PS5LM Strata runs `llama-server` with `ggml-vulkan` on Mihawk-99's RADV port in one 12 GiB unified device heap. For oversized MoEs like **Qwen4-35B-A3B**, it adds a Strata-style **single-thread `O_DIRECT` NVMe expert cache + `pread` Engram** path so models larger than GDDR6 still run on the GPU with zero `mmap` bloat.
 
+## Why PS5LM Strata over PS5LM Plus?
+
+PS5LM Strata builds directly on **[PS5LM Plus](https://github.com/abhi245y/PS5LM-Plus)**'s native GPU foundation and Pulse UI while solving the main limitations hit on newer firmware and oversized MoE models. *(Note: it is a Strata-inspired `llama.cpp` + Vulkan/RADV tiering engine, not a port of the CUDA desktop Strata binary.)*
+
+| Area | PS5LM Plus `v0.8.4` (`PPSA99581`) | **PS5LM Strata `v0.10.7` (`PPSA99582`)** |
+|---|---|---|
+| **Models > 11.6 GiB (Qwen4 + Engram)** | Rejected (`needs 13.0 GiB; 11.0 free`) | **Supported via Strata NVMe:** zero-RAM `O_DIRECT` expert cache, `pread` Engram, `STRP v1` warm-start profiles & MTP (**14.5–20.7 tok/s**, **96.1%** hit rate) |
+| **Usable Direct GDDR6 (FW `14.42`)** | `11.03 / 11.44 GiB` free | **`11.59 / 12.00 GiB`** free (**+0.56 GiB** TV; **~11.95 GiB** Headless Boot) — unlocks **`32k q8_0`** on Qwen3.6 (vs `16k q4_0`) & Qwen3.8 (vs `32k q4_0`) |
+| **Engine & Speed** | Older `llama.cpp` (Oct 2026) | Newer `llama.cpp` (`b13023`) — **+50.9% short / +7.3% long prompt** & **+2.3–4.0% decode** on Qwen3.6; **+19.3% short / +22.8% long prompt** & **+1.0–1.3% decode** at lower power on Qwen3.8 |
+| **FW `14.42` OpenAI / Agent Compatibility** | Crashes on JSON floats (`"temperature": 0.0` triggers `nlohmann::json.hpp:8314` `strtod`/`localeconv` assert) | **CI-gated `localeconv` fix** — works cleanly with OpenCode, DSH, Claude Code, `codex`, and standard OpenAI clients out of the box |
+| **Remote Control & Monitoring** | TV dashboard only | **`:8082` Remote Pulse Web Dashboard** — live SVG sparklines, 17 temps, logs, model switching & settings from PC/phone with zero PS5 GPU load |
+| **Display Overhead & VRAM Mode** | Always renders 60 Hz TV UI | **TV Screen Sleep** (`Options` / `:8082`, **+1.3–2.4%** speed) & opt-in **Headless Boot** (+370–420 MiB GDDR6) |
+| **App Updates** | Manual uninstall + PS5 reboot + reinstall | **Dual-source in-app auto-updater** (GitHub Releases + `/data/ps5-drive`, fSELF + SHA-256 verified, atomic in-place, **no reboot**) |
+| **FW `14.42` Telemetry & Coexistence** | Upstream `ps5-exporter` fails above FW `13.60` (`-ENOSYS`) | Bundled **`ps5-exporter v0.3.2`** rebuilt with FW `14.42` SDK offsets (8-rail watts, 17 temps, fan %, real drive space), built-in NVMe I/O probe, and separate `PPSA99582` ID that coexists cleanly with `PPSA99581` (shares `/data/PS5LM/models` + scans `/data/ps5-drive`) |
+
 ### Head-to-Head on PS5 (CFI-1015A, FW `14.42`): PS5LM Strata `v0.10.7` vs PS5LM Plus `v0.8.4`
 
 Identical hardware, models, and deterministic streaming prompts (`short_code`: ~50–92 prompt / 384 gen; `long_prefill`: ~1,318–1,360 prompt / 512 gen; `temperature: 0`, `seed: 42`, `cache_prompt: false`). Power & temps sampled live via `ps5-exporter v0.3.2` (`:9100`).
