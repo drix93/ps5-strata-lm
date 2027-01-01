@@ -56,6 +56,8 @@ python3 "$src/scripts/config.py" -f "$src/include/mbedtls/mbedtls_config.h" set 
 python3 "$src/scripts/config.py" -f "$src/include/mbedtls/mbedtls_config.h" unset MBEDTLS_NET_C
 python3 "$src/scripts/config.py" -f "$src/include/mbedtls/mbedtls_config.h" unset MBEDTLS_TIMING_C
 python3 "$src/scripts/config.py" -f "$src/include/mbedtls/mbedtls_config.h" unset MBEDTLS_FS_IO
+python3 "$src/scripts/config.py" -f "$src/include/mbedtls/mbedtls_config.h" unset MBEDTLS_PSA_ITS_FILE_C
+python3 "$src/scripts/config.py" -f "$src/include/mbedtls/mbedtls_config.h" unset MBEDTLS_PSA_CRYPTO_STORAGE_C
 
 cmake -S "$src" -B "$build" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$root/ps5/app/toolchain.cmake" \
