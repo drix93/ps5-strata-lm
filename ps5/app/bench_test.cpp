@@ -149,6 +149,7 @@ void test_persistence(const std::string & tmpdir) {
     assert(table.find("Qwen4-35B-A3B") != std::string::npos);
     assert(table.find("32k q8_0") != std::string::npos);
     assert(table.find("11.42") != std::string::npos);
+    unlink(res_path.c_str());
 }
 
 struct MockServer {
