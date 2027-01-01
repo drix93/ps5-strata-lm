@@ -2,8 +2,27 @@
 
 Versions follow [semver](https://semver.org). The app's version is set in
 `ps5/app/version.hpp` and shown on the dashboard; each release is tagged
-`v<version>` and ships `ps5lm-plus-v<version>.zip` (see `scripts/release-app.sh`).
+`v<version>` and ships `ps5lm-strata-v<version>.zip` (see `scripts/release-app.sh`).
 v0.1.x are the original PS5LM payload releases by Mert Cobanov.
+
+## [0.10.8]
+
+### Fixed
+- **Path-1 MTP memory reserve (`model_plan.{hpp,cpp}`, `model_plan_test.cpp`)**: added
+  `Plan::use_mtp` and a `+0.90 GiB` reserve check before enabling `--spec-type draft-mtp` on
+  full-GPU models. `Qwen3.8-27B-UD-Q2_K_XL` now auto-plans cleanly at **`32k q8_0`** (without
+  MTP) from the Model Library instead of OOMing on the draft context (~`+0.65 GiB` CPU heap +
+  `171 MiB` Vulkan compute buffer), while smaller MTP models and Path-2 Strata NVMe (`Qwen4`)
+  keep `draft-mtp` active.
+
+### Changed
+- **Emerald-teal PS5LM Strata icon & background sync**: synced the rendered emerald-teal
+  `icon0.png` (`512x512`) into `docs/media/app/icon.png` and `ps5/app/sce_sys/icon0.png`,
+  updated `ps5/app/sce_sys/source/background.svg` with the matching 3 strata accent bars and
+  bubble palette, and added `sce_sys/icon0.png` to `update-manifest.json` and release assets.
+- **Documentation & CI polish**: updated `README.md`, `docs/MODELS.md`, `docs/CLI.md`,
+  `docs/CONSOLE.md`, `docs/ROADMAP.md`, `CHANGELOG.md`, and CI step naming from `PS5LM-Plus` to
+  `PS5LM Strata`.
 
 ## [0.10.7]
 

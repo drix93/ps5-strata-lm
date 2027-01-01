@@ -527,6 +527,10 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
     static const char *   types[] = { "f16", "q8_0", "q4_0" };
 
     // Path 1: full resident fit on the GPU (fastest, zero SSD expert traffic).
+    // Built-in draft-mtp allocates an extra draft context + compute buffer
+    // (~0.65 GiB CPU heap + ~0.17 GiB Vulkan on Qwen3.8-27B), so only enable it
+    // on Path 1 when the full +0.90 GiB reserve and draft KV layer fit.
+    constexpr double kPath1MtpReserveGib = 0.90;
     for (uint32_t ctx : ctxs) {
         if (ctx > ctx_cap) {
             continue;
@@ -538,14 +542,24 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
             if (!kv_force && std::strcmp(t, "f16") == 0 && ctx > 8192) {
                 continue;
             }
-            const double kv    = kv_bytes_per_token(m, t) * kv_layer_scale * ctx / kGiB;
-            const double total = p.weights_gib + kv + p.state_gib + p.reserve_gib;
-            if (total <= budget_gib) {
-                p.fits = true;
-                p.ctx = ctx;
+            const double base_kv    = kv_bytes_per_token(m, t) * ctx / kGiB;
+            const double base_total = p.weights_gib + base_kv + p.state_gib + p.reserve_gib;
+            if (base_total <= budget_gib) {
+                p.fits    = true;
+                p.ctx     = ctx;
                 p.kv_type = t;
-                p.kv_gib = kv;
-                p.total_gib = total;
+                const double mtp_kv    = base_kv * kv_layer_scale;
+                const double mtp_total = p.weights_gib + mtp_kv + p.state_gib + p.reserve_gib + kPath1MtpReserveGib;
+                if (m.has_mtp && mtp_total <= budget_gib) {
+                    p.use_mtp      = true;
+                    p.kv_gib       = mtp_kv;
+                    p.reserve_gib += kPath1MtpReserveGib;
+                    p.total_gib    = mtp_total;
+                } else {
+                    p.use_mtp   = false;
+                    p.kv_gib    = base_kv;
+                    p.total_gib = base_total;
+                }
                 break;
             }
         }
@@ -588,6 +602,7 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
                     cache_gib       = std::min(cache_gib, trunk_exp_gib + 0.125);
                     p.fits          = true;
                     p.strata_moe    = true;
+                    p.use_mtp       = m.has_mtp;
                     p.ctx           = ctx;
                     p.kv_type       = t;
                     p.weights_gib   = base_weights_gib;
@@ -655,7 +670,7 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
             "--host", "0.0.0.0", "--port", "8081" });
     }
 
-    if (m.has_mtp) {
+    if (p.use_mtp) {
         p.args.insert(p.args.end(), {
             "--spec-type", "draft-mtp", "--spec-draft-n-max", "3",
             "-ctkd", p.kv_type, "-ctvd", p.kv_type });

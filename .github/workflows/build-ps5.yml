@@ -242,7 +242,7 @@ jobs:
             .deps/ps5-vk-headers
           key: llama-ps5-v1-${{ runner.os }}-${{ steps.llama-meta.outputs.llama_sha }}-${{ hashFiles('patches/*.patch', 'ps5/app/toolchain.cmake', 'ps5/app/ps5cc', 'ps5/app/ps5cxx') }}
 
-      - name: Build and package PS5LM-Plus title
+      - name: Build and package PS5LM Strata title
         run: |
           set -euo pipefail
           LOG="$RUNNER_TEMP/build-app.log"
@@ -250,7 +250,7 @@ jobs:
             rc=$?
             if [ "$rc" -ne 0 ] && [ -f "$LOG" ]; then
               msg=$(tail -n 30 "$LOG" | python3 -c 'import sys; s=sys.stdin.read().replace("%","%25").replace("\r","").replace("\n","%0A"); print(s, end="")')
-              echo "::error title=Build and package PS5LM-Plus title failed::${msg}"
+              echo "::error title=Build and package PS5LM Strata title failed::${msg}"
             fi
           }
           trap emit_err EXIT
@@ -311,6 +311,7 @@ jobs:
             build/release/update-manifest.json
             build/release/eboot.bin
             build/release/param.json
+            build/release/icon0.png
             build/release/ps5-exporter.elf
             build/release/ps5-exporter-NOTICE.txt
             probes/ioprobe/ioprobe.elf

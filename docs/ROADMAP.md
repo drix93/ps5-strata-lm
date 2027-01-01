@@ -1,4 +1,26 @@
-# PS5LM roadmap
+# PS5LM Strata Roadmap
+
+## PS5LM Strata Milestones (`PPSA99582`, `v0.9.0`–`v0.10.8`)
+
+- [x] **Strata-style NVMe MoE cache & `pread` Engram** (`patches/0006`, `v0.10.0`+): 1-thread serialized `O_DIRECT` `pread` engine, zero-`mmap` Engram, `STRP v1` warm-start profiles, and MTP speculative decoding — runs `Qwen4-35B-A3B-UD-IQ2_XS` at `14.5–20.7 tok/s` (`96.1%` hit rate)
+- [x] **Head-to-head benchmarks on FW `14.42`** (`CFI-1015A`): beats PS5LM Plus `v0.8.4` across `Qwen3.6-35B-A3B` (`76.7–77.7 tok/s`), `Qwen3.8-27B-UD-Q2_K_XL` (`20.4–20.7 tok/s`), and `Qwen4-35B-A3B` (unsupported on Plus)
+- [x] **Remote Pulse Web Dashboard (`:8082`)**: zero-GPU-load browser mirror with sparklines, 17 sensor pills, model switching, settings, logs, and HTTP `press`/`screenshot` API (`v0.10.3` / `v0.10.7`)
+- [x] **TV Screen Sleep & Headless Boot** (`v0.10.3`): instant blanking via `Options` / `:8082` (+1.3–2.4% speed) and opt-in Headless Boot (+370–420 MiB GDDR6)
+- [x] **Dual-Source In-App Auto-Updater** (`v0.10.4`–`v0.10.6`): GitHub Releases + `/data/ps5-drive`, fSELF + SHA-256 verified, atomic in-place update with no reboot, click-to-reveal IP overlay
+- [x] **FW `14.42` telemetry** (`v0.10.7`): CI builds `Marice/ps5-exporter v0.3.2` against `ps5-payload-dev/sdk` `ca939c8d` for live 8-rail watts, 17 temps, fan %, and real storage space
+- [x] **Path-1 MTP memory reserve fix** (`v0.10.8`): `Qwen3.8-27B-UD-Q2_K_XL` auto-loads cleanly at `32k q8_0` from the Model Library without OOMing
+
+### Next Ideas
+- [ ] Optional **MTP toggle** in Settings for power users running Headless Boot where `Qwen3.8-27B-UD-Q2_K_XL` may fit closer to the ceiling
+- [ ] Multi-token NVMe prefetch hints / batched miss coalescing during `Qwen4` long prefill
+- [ ] Vision (`mmproj`) verification on `Gemma 4 E4B` / `Qwen3.8` under FW `14.42`
+- [ ] Measure `Qwen4-35B-A3B-UD-IQ2_XXS` (`11.55 GiB`) and `Qwen3.6-35B-A3B-UD-IQ2_M` (Headless Boot)
+
+---
+
+## Original Upstream PS5LM Roadmap (Historical Archive)
+
+*Kept below as historical context from Mert Cobanov's original CPU-first PS5LM roadmap.*
 
 The goal: llama.cpp running natively on a jailbroken PS5, able to load any GGUF model, with **Qwen 3.8 27B** as the first model to run on the console.
 

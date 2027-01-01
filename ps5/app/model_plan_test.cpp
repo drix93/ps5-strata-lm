@@ -129,15 +129,12 @@ void run_synthetic_tests(double budget) {
         const ps5lm::Preset * pre = ps5lm::find_preset(m);
         assert(pre && std::string(pre->label) == "Qwen 4");
         const ps5lm::Plan p = ps5lm::plan_model(m, budget);
-        assert(p.fits && !p.strata_moe);
+        assert(p.fits && !p.strata_moe && !p.use_mtp);
         assert(has_arg_pair(p.args, "-lm", "none"));
         assert(!has_arg_pair(p.args, "-lm", "mmap"));
         assert(has_arg_pair(p.args, "--lazy-mode", "on"));
         assert(!has_arg(p.args, "--disk-moe"));
-        assert(has_arg_pair(p.args, "--spec-type", "draft-mtp"));
-        assert(has_arg_pair(p.args, "--spec-draft-n-max", "3"));
-        assert(has_arg_pair(p.args, "-ctkd", p.kv_type));
-        assert(has_arg_pair(p.args, "-ctvd", p.kv_type));
+        assert(!has_arg(p.args, "--spec-type"));
     }
 
     // 2. Qwen4-35B-A3B merged single file (trunk + Engram in one file, fits resident).
@@ -301,25 +298,48 @@ void run_synthetic_tests(double budget) {
         assert(!has_arg(p.args, "--spec-type"));
     }
 
-    // 7. Qwen3.8-27B (qwen35, has_mtp=true, has_ple=false).
+    // 7. Qwen3.8-27B UD-Q2_K_XL (9.255 GiB, has_mtp=true): skips MTP on tight 11.59 GiB TV budget.
     {
         ps5lm::ModelInfo m;
         m.ok = true;
         m.file_name = "Qwen3.8-27B-UD-Q2_K_XL.gguf";
         m.name = "Qwen3.8-27B";
         m.arch = "qwen35";
-        m.file_bytes = static_cast<uint64_t>(9.15 * 1073741824.0);
+        m.file_bytes = static_cast<uint64_t>(9.255 * 1073741824.0);
         m.n_layer = 64;
         m.n_head_kv = 4;
         m.key_length = m.value_length = 256;
         m.full_attn_every = 4;
-        m.state_bytes = 155ULL << 20;
+        m.state_bytes = 146ULL << 20;
         m.has_mtp = true;
         m.has_ple = false;
-        const ps5lm::Plan p = ps5lm::plan_model(m, budget);
-        assert(p.fits && !p.strata_moe);
+        const ps5lm::Plan p = ps5lm::plan_model(m, 11.59, 32768);
+        assert(p.fits && !p.strata_moe && !p.use_mtp);
+        assert(p.ctx == 32768 && p.kv_type == "q8_0");
         assert(has_arg_pair(p.args, "-lm", "none"));
         assert(!has_arg(p.args, "--lazy-mode"));
+        assert(!has_arg(p.args, "--spec-type"));
+        const double expected_kv = ps5lm::kv_bytes_per_token(m, p.kv_type) * p.ctx / 1073741824.0;
+        assert(p.kv_gib > expected_kv * 0.999 && p.kv_gib < expected_kv * 1.001);
+    }
+
+    // 7b. Smaller qwen35 model with MTP (7.5 GiB in 11.59 GiB): enables draft-mtp with +0.90 GiB reserve.
+    {
+        ps5lm::ModelInfo m;
+        m.ok = true;
+        m.file_name = "Qwen3.8-27B-UD-IQ2_XXS.gguf";
+        m.name = "Qwen3.8-27B";
+        m.arch = "qwen35";
+        m.file_bytes = static_cast<uint64_t>(7.5 * 1073741824.0);
+        m.n_layer = 64;
+        m.n_head_kv = 4;
+        m.key_length = m.value_length = 256;
+        m.full_attn_every = 4;
+        m.state_bytes = 146ULL << 20;
+        m.has_mtp = true;
+        m.has_ple = false;
+        const ps5lm::Plan p = ps5lm::plan_model(m, 11.59, 32768);
+        assert(p.fits && !p.strata_moe && p.use_mtp);
         assert(has_arg_pair(p.args, "--spec-type", "draft-mtp"));
         assert(has_arg_pair(p.args, "--spec-draft-n-max", "3"));
         assert(has_arg_pair(p.args, "-ctkd", p.kv_type));

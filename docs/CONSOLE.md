@@ -78,7 +78,7 @@ At exit, Sony's libc prints `[SceLibc] A heap error is detected` (SceLibcInterna
 
 ## The native app on the GPU
 
-PS5LM's app (`ps5/app`, PPSA99581) is a title, not a payload: it gets the console's direct memory and the GPU, through ggml-vulkan on PS5_Vulkan's RADV.
+PS5LM Strata's app (`ps5/app`, `PPSA99582`, forked from PS5LM Plus `PPSA99581`) is a title, not a payload: it gets the console's direct memory and the GPU, through ggml-vulkan on PS5_Vulkan's RADV.
 
 | What | Value |
 |---|---|
@@ -113,3 +113,14 @@ Unloading a model in the running app leaves part of its GPU memory held: with Qw
 ps5-homebrew-ui draws through ps5-opengl in the same title as RADV: the GL stack is linked as one object with only its GL/EGL API global (4,399 symbol names collide with RADV's Mesa otherwise), `sceAgcInit` runs once for both drivers (`--wrap`), and the GL runtime's thread-local initialiser `_ZTH23_mesa_glapi_tls_Context` is an empty function, as ProsperoAI has it. The screen costs about 0.35 GiB of the pool (11.38 to 11.03 GiB free). The app can be driven from a PC without a controller: `scripts/ps5lm-app.sh close|deploy|launch|screenshot|load|unload`.
 
 ShadowMountPlus registers a title once and copies its icon and backgrounds then; replacing them later needs a re-registration. Uninstalling to force one hit "Register failed: TitleDir bridge unavailable" after ShadowMountPlus had logged `stale cave bridge detached`; reloading ShadowMountPlus fixed it.
+
+## FW `14.42` & NVMe `ioprobe` notes (CFI-1015A)
+
+- **Internal `/data` NVMe throughput (`probes/ioprobe`):**
+  - Sequential 8 MiB reads: **`1,763 MB/s`**
+  - Random 2 MiB reads @ 1 thread: **`1,118 MB/s`**
+  - Random 2 MiB reads @ 4 threads: **`222 MB/s`** (sharp drop from storage-stack lock contention)
+  - Because of this curve, Strata NVMe (`patches/0006`) uses a **1-thread serialized `O_DIRECT` `pread` engine** with a reusable 4 KiB-aligned bounce buffer and zero `mmap`.
+- **Direct GDDR6 budget on FW `14.42`:** `PPSA99582` (`v0.10.x`, without `amm`/`kernel` page-table blocks) exposes **`11.59 / 12.00 GiB`** free in TV mode (**~`11.95 GiB`** in Headless Boot), vs **`11.03 / 11.44 GiB`** on PS5LM Plus `v0.8.4` (`PPSA99581`).
+- **`ps5-exporter` on FW `14.42`:** upstream release binaries (`v0.2.0`, `v0.3.2`) were compiled against an older SDK stopping at FW `13.60` and fail with `-ENOSYS` before `main()`. CI rebuilds unmodified `Marice/ps5-exporter v0.3.2` against `ps5-payload-dev/sdk` `ca939c8d` (including FW `14.42` offsets) and bundles it into `payloads/ps5-exporter.elf`.
+- **`localeconv` / JSON float parsing on FW `14.42`:** PS5LM Plus `v0.8.4` aborts on any JSON float (e.g. `"temperature": 0.0`) at `nlohmann/json.hpp:8314` (`strtod` assertion). PS5LM Strata verifies `localeconv` NID `0hlfW1O4Aa4` is absent from its fSELF so OpenAI/Anthropic clients work cleanly.

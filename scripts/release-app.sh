@@ -29,6 +29,7 @@ rm -f "$zip"
 (cd "$out" && sha256sum "$(basename "$zip")" > "$(basename "$zip").sha256")
 cp -f "$app/eboot.bin" "$out/eboot.bin"
 cp -f "$app/sce_sys/param.json" "$out/param.json"
+cp -f "$app/sce_sys/icon0.png" "$out/icon0.png"
 cp -f "$app/payloads/ps5-exporter.elf" "$out/ps5-exporter.elf"
 cp -f "$app/payloads/ps5-exporter-NOTICE.txt" "$out/ps5-exporter-NOTICE.txt"
 python3 - "$version" "$content" "$title" "${RELEASE_TAG:-v$version-ci}" "$out" <<'PYEOF'
@@ -39,6 +40,7 @@ files = []
 for rel, asset in (
     ("eboot.bin", "eboot.bin"),
     ("sce_sys/param.json", "param.json"),
+    ("sce_sys/icon0.png", "icon0.png"),
     ("payloads/ps5-exporter.elf", "ps5-exporter.elf"),
     ("payloads/ps5-exporter-NOTICE.txt", "ps5-exporter-NOTICE.txt"),
 ):

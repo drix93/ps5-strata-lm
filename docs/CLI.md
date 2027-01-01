@@ -12,8 +12,9 @@ Press **Touchpad** on the DualSense (or click `API :8081 / Web :8082` in the `:8
 
 ## Which Model for Agents
 
-- **`Qwen3.6-35B-A3B UD-IQ2_XXS` (100% GPU, `32k q8_0`):** **153.2 tok/s prompt** and **76.3–77.4 tok/s decode** — ideal for snappy interactive coding and agentic tool loops.
-- **`Qwen4-35B-A3B UD-IQ2_XS` (Strata NVMe, `32k q8_0`):** **10.7–13.2 tok/s prompt** and **13.6–14.4 tok/s decode** — stronger Qwen 4 reasoning when you can tolerate slower prefill.
+- **`Qwen3.6-35B-A3B UD-IQ2_XXS` (100% GPU, `32k q8_0`):** **183–243 tok/s prompt** and **75.8–77.7 tok/s decode** (`2.27–2.48 J/tok`) — ideal for snappy interactive coding and agentic tool loops.
+- **`Qwen3.8-27B UD-Q2_K_XL` (100% GPU, `32k q8_0`):** **72–120 tok/s prompt** and **20.3–20.7 tok/s decode** (`9.71–10.3 J/tok`) — strong dense 27B quality.
+- **`Qwen4-35B-A3B UD-IQ2_XS` (Strata NVMe + MTP, `32k q8_0`):** **12.9–24.3 tok/s prompt** and **14.5–20.7 tok/s decode** (`96.1%` expert hit rate, `4.55–5.20 J/tok`) — stronger Qwen 4 reasoning when you can tolerate slower prefill.
 
 Match the harness's `context` limit to the CONTEXT tile on the dashboard (`32768` by default).
 
@@ -34,6 +35,10 @@ Match the harness's `context` limit to the CONTEXT tile on the dashboard (`32768
       "models": {
         "qwen3.6-35b-a3b-ud-iq2_xxs": {
           "name": "Qwen3.6-35B-A3B UD-IQ2_XXS (PS5 Full GPU 32K)",
+          "limit": { "context": 32768, "output": 16384 }
+        },
+        "qwen3.8-27b-ud-q2_k_xl": {
+          "name": "Qwen3.8-27B UD-Q2_K_XL (PS5 Full GPU 32K)",
           "limit": { "context": 32768, "output": 16384 }
         },
         "qwen4-35b-a3b-ud-iq2_xs": {
@@ -69,6 +74,16 @@ Under `providers:` in `~/.dsh/profiles/desktop/cordis.patch.yml`:
         models:
           - id: qwen3.6-35b-a3b-ud-iq2_xxs
             name: Qwen3.6-35B-A3B UD-IQ2_XXS (PS5 Full GPU 32K)
+            contextWindow: 32768
+            maxTokens: 16384
+            input: [text]
+            reasoningEfforts:
+              off: off
+              low: low
+              high: high
+              xhigh: xhigh
+          - id: qwen3.8-27b-ud-q2_k_xl
+            name: Qwen3.8-27B UD-Q2_K_XL (PS5 Full GPU 32K)
             contextWindow: 32768
             maxTokens: 16384
             input: [text]

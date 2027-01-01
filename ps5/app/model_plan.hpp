@@ -76,6 +76,7 @@ const Preset * find_preset(const ModelInfo & m);
 struct Plan {
     bool        fits          = false;
     bool        strata_moe    = false;  // true when trunk MoE experts stream from NVMe (--disk-moe)
+    bool        use_mtp       = false;  // true when --spec-type draft-mtp fits in budget
     uint32_t    ctx           = 0;
     std::string kv_type;      // cache type for K and V
     double      weights_gib   = 0;
