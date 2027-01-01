@@ -22,15 +22,28 @@
 
 A payload gets about 6 GiB of memory and no GPU. A native app (a title) gets the console's 12 GiB of direct memory and the GPU, so PS5LM Strata runs `llama-server` with `ggml-vulkan` on Mihawk-99's RADV port in one 12 GiB unified device heap. For oversized MoEs like **Qwen4-35B-A3B**, it adds a Strata-style **single-thread `O_DIRECT` NVMe expert cache + `pread` Engram** path so models larger than GDDR6 still run on the GPU with zero `mmap` bloat.
 
-### Measured Performance on PS5 (CFI-1015A, FW `14.42`)
+### Head-to-Head on PS5 (CFI-1015A, FW `14.42`): PS5LM Strata `v0.10.7` vs PS5LM Plus `v0.8.4`
 
-| Model | Mode / Residency | Context & KV | Prompt | Decode | Peak Power / Temps |
+Identical hardware, models, and deterministic streaming prompts (`short_code`: ~50–92 prompt / 384 gen; `long_prefill`: ~1,318–1,360 prompt / 512 gen; `temperature: 0`, `seed: 42`, `cache_prompt: false`). Power & temps sampled live via `ps5-exporter v0.3.2` (`:9100`).
+
+| Model | App / Mode | Context & KV | Prompt (`short` / `long`) | Decode (`short` / `long`) | Peak Power / Temps |
 |---|---|---|---:|---:|---|
-| **Qwen3.6-35B-A3B UD-IQ2_XXS** (`10.02 GiB`) | **Full GPU** (TV mode, zero SSD) | `32k`, `q8_0` (`11.2 / 11.6 GiB`) | **153.2 tok/s** | **76.3–77.4 tok/s** *(peak 78.5)* | `177.4 W`, `51 °C` SoC / `61 °C` CPU, fan `19%` |
-| **Qwen4-35B-A3B UD-IQ2_XS** (`12.11 GiB` + `10.73 GiB` Engram) | **Strata NVMe** (Headless, `71.8%` experts, MTP) | `32k`, `q8_0` (`6,968 MiB` cache) | **13.2 tok/s** | **13.6 tok/s** *(96.8% hit)* | `43 °C` CPU / `40 °C` SoC |
-| **Qwen4-35B-A3B UD-IQ2_XS** (`12.11 GiB` + `10.73 GiB` Engram) | **Strata NVMe** (TV mode, `68.0%` experts, MTP) | `32k`, `q8_0` (`6,606 MiB` cache) | **10.7 tok/s** | **14.4 tok/s** *(92.8% hit, 72% MTP)* | — |
+| **Qwen3.6-35B-A3B UD-IQ2_XXS** (`10.02 GiB`) | **PS5LM Strata `v0.10.7`** (TV Sleep) | `32k q8_0` | **185.8 / 243.2 tok/s** | **77.7 / 76.8 tok/s** | `203 W`, `67 °C`, `2.28–2.40 J/tok` |
+| **Qwen3.6-35B-A3B UD-IQ2_XXS** (`10.02 GiB`) | **PS5LM Strata `v0.10.7`** (TV Active) | `32k q8_0` | **182.9 / 237.6 tok/s** | **76.7 / 75.8 tok/s** | `204 W`, `67 °C`, `2.27–2.48 J/tok` |
+| **Qwen3.6-35B-A3B UD-IQ2_XXS** (`10.02 GiB`) | PS5LM Plus `v0.8.4` *(int temp)* | `16k q4_0` | `121.2 / 221.4 tok/s` | `75.0 / 72.9 tok/s` | `191 W`, `63 °C`, `2.10–2.47 J/tok` |
+| **Qwen3.8-27B UD-Q2_K_XL** (`9.27 GiB`) | **PS5LM Strata `v0.10.7`** (TV Sleep, no MTP\*) | `32k q8_0` | **72.5 / 120.4 tok/s** | **20.7 / 20.6 tok/s** | `223 W`, `75 °C`, fan `31%`, `10.0–10.3 J/tok` |
+| **Qwen3.8-27B UD-Q2_K_XL** (`9.27 GiB`) | **PS5LM Strata `v0.10.7`** (TV Active, no MTP\*) | `32k q8_0` | **72.1 / 119.6 tok/s** | **20.4 / 20.3 tok/s** | `221 W`, `69 °C`, `9.71–10.3 J/tok` |
+| **Qwen3.8-27B UD-Q2_K_XL** (`9.27 GiB`) | PS5LM Plus `v0.8.4` *(int temp)* | `32k q4_0` | `60.4 / 97.4 tok/s` | `20.2 / 20.0 tok/s` | `231 W`, `72 °C`, `10.0–10.8 J/tok` |
+| **Qwen4-35B-A3B UD-IQ2_XS** (`12.11 + 10.73 GiB`) | **PS5LM Strata `v0.10.7`** (Strata NVMe + MTP) | `32k q8_0` (`6.5G` cache) | **12.9 / 24.3 tok/s** | **14.5 / 20.7 tok/s** *(96.1% hit)* | `119 W`, `65 °C`, `4.55–5.20 J/tok` |
+| **Qwen4-35B-A3B UD-IQ2_XS** (`12.11 + 10.73 GiB`) | PS5LM Plus `v0.8.4` | — | **won't fit** | `needs 13.0 GiB; 11.0 free` | — |
 
-*Upstream PS5LM Plus reference figures (100% GPU, FW `13.00`):* `Qwen3.8-27B UD-Q2_K_XL` (`20.3 tok/s` @ `32k q4_0`), `Qwen3.8-27B UD-IQ2_XXS` (`20.7 tok/s` @ `64k q8_0`), `Gemma 4 E4B QAT q4_0` (`61 tok/s`), `Llama 3.2 3B Instruct Q4_K_M` (`124 tok/s`).
+> **Key takeaways from the live comparison:**
+> - **VRAM budget:** **PS5LM Strata `v0.10.7`** exposes **`11.59 / 12.00 GiB`** free direct GDDR6 vs **`11.03 / 11.44 GiB`** on PS5LM Plus `v0.8.4` (`+0.56 GiB`), unlocking **`32k q8_0`** on Qwen3.6 (vs `16k q4_0`) and Qwen3.8 (vs `32k q4_0`).
+> - **Speed:** Strata beats Plus on every metric — **+50.9%** short / **+7.3%** long prompt & **+2.3–4.0%** decode on Qwen3.6, and **+19.3%** short / **+22.8%** long prompt & **+1.0–1.3%** decode (at lower power & heat!) on Qwen3.8. Turning on **TV Screen Sleep** adds another **+1.3–2.4%**.
+> - **Stability:** PS5LM Plus `v0.8.4` crashes on FW `14.42` whenever an OpenAI request contains a JSON float (`"temperature": 0.0` triggers `nlohmann::json.hpp:8314` `strtod` assertion); integer `"temperature": 0` works around it. Strata fixes `localeconv` cleanly.
+> - **\*`v0.10.7` Qwen3.8 MTP note:** auto-enabling `--spec-type draft-mtp` on dense `Qwen3.8-27B-UD-Q2_K_XL` adds ~`0.65 GiB` CPU heap + `171 MiB` Vulkan compute buffer, exceeding `11.59 GiB` in TV mode even at `16k q4_0`. Run without `--spec-type draft-mtp` via `/data/PS5LM/app-args.txt` until Path-1 MTP reserve checking is added.
+
+*Earlier upstream PS5LM Plus reference figures (FW `13.00`):* `Gemma 4 E4B QAT q4_0` (`61 tok/s`), `Llama 3.2 3B Instruct Q4_K_M` (`124 tok/s`).
 
 <table>
   <tr>
