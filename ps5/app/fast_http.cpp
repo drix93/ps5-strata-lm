@@ -68,7 +68,9 @@ namespace ps5lm {
 
 namespace {
 
+#ifdef PS5LM_USE_MBEDTLS
 constexpr time_t kMinValidEpoch = 1767225600;  // 2026-01-01T00:00:00Z
+#endif
 constexpr size_t kReadBufSize   = 65536;
 constexpr size_t kMaxHeaderSize = 65536;
 

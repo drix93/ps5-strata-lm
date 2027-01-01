@@ -79,13 +79,17 @@ void test_hf_tree_parser() {
     assert(files[2].plan.find("Won't fit") != std::string::npos);
 }
 
-void send_all(int fd, const std::string & s) {
+void send_all(int fd, const char * data, size_t len) {
     size_t sent = 0;
-    while (sent < s.size()) {
-        const ssize_t n = send(fd, s.data() + sent, s.size() - sent, 0);
+    while (sent < len) {
+        const ssize_t n = send(fd, data + sent, len - sent, 0);
         if (n <= 0) break;
         sent += static_cast<size_t>(n);
     }
+}
+
+void send_all(int fd, const std::string & s) {
+    send_all(fd, s.data(), s.size());
 }
 
 void test_loopback_http_keepalive_redirect_and_ranges() {
