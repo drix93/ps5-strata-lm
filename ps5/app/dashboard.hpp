@@ -13,6 +13,7 @@
 #include "market.hpp"
 #include "settings.hpp"
 #include "stats.hpp"
+#include "updater.hpp"
 
 #include "core/input.hpp"
 #include "core/tween.hpp"
@@ -56,6 +57,7 @@ class Dashboard {
     // The last debug report, for its row in Settings: where it went, or why not.
     void set_debug_note(std::string note) { debug_note_ = std::move(note); }
     void set_io_probe_note(std::string note) { io_probe_note_ = std::move(note); }
+    void set_update(UpdateView view) { update_ = std::move(view); }
     // The first start without /data: get full storage and come back, or go
     // on in the app's own space (`room`, from param.json). Over everything
     // until answered, with storage_hen or storage_app.
@@ -88,7 +90,7 @@ class Dashboard {
     struct Request {
         enum Kind { none, load, unload, settings, clear_scratch, market_search, market_open, market_plan, market_download,
                     market_download_unload, download_pause, download_resume, download_remove, storage_hen,
-                    storage_app, debug_report, io_probe, sleep_screen, toggle_headless } kind = none;
+                    storage_app, debug_report, io_probe, sleep_screen, toggle_headless, check_update, install_update } kind = none;
         std::string path;   // a model, a market query, or the folder a download goes to (empty: the setting)
         int repo = -1, file = -1;  // a market file, or (repo) a download's index
     };
@@ -139,6 +141,8 @@ class Dashboard {
     bool  debug_confirm_ = false;  // the popup before the first debug report
     bool  klog_confirm_ = false;   // the popup before Kernel log in reports goes on
     bool  headless_confirm_ = false; // the popup before restarting into headless boot
+    bool  update_confirm_ = false; // the popup before applying an in-place update
+    UpdateView update_;
     void draw_notice(hui::gfx::DrawList & list, const char * title, const char * head, const char * body,
                      const char * tip, const char * yes, const char * no) const;
     void update_storage(const hui::InputFrame & input, hui::ui::Feedback & feedback);

@@ -50,6 +50,7 @@
 #include "model_plan.hpp"
 #include "settings.hpp"
 #include "stats.hpp"
+#include "updater.hpp"
 #include "version.hpp"
 #include "web_dashboard.hpp"
 
@@ -1210,8 +1211,18 @@ int main(int, char **) {
     models.scan(stats);
 
     std::string last_debug_note = "Logs, settings and the console's state in one file";
+    Updater updater;
+    {
+        UpdaterConfig ucfg;
+        ucfg.current_version = PS5LM_VERSION;
+        const std::string tid = param_field("titleId");
+        ucfg.title_id   = tid.empty() ? std::string("PPSA99582") : tid;
+        ucfg.staged_dir = "/data/ps5-drive/" + ucfg.title_id;
+        updater.configure(ucfg);
+    }
     WebDashboard web_dash;
     web_dash.set_notes(get_ioprobe_note(), last_debug_note);
+    web_dash.set_update(updater.snapshot());
     web_dash.start(kWebPort, kPort, [&] { return stats.snapshot(); }, kLog, kLlamaLog, models.settings,
                    { ui_ok, false, models.settings.auto_sleep_screen, models.settings.headless });
 
@@ -1302,6 +1313,10 @@ int main(int, char **) {
     hui::ui::Feedback feedback;
     hui::PadSample samples[64];
     int64_t last = hui::sys::monotonic_us();
+    const int64_t boot_us = last;
+    int64_t last_local_upd_us = last;
+    bool initial_update_checked = false;
+    bool update_busy_shown = false;
     bool was_serving = false;
     bool rescanning = false;
     bool manual_screen_sleep = false;
@@ -1335,10 +1350,41 @@ int main(int, char **) {
         }
         if (n % 15 == 0) {
             const std::string io_note = get_ioprobe_note();
+            const UpdateView uv = updater.snapshot();
             if (dash) {
                 dash->set_io_probe_note(io_note);
+                dash->set_update(uv);
             }
             web_dash.set_notes(io_note, last_debug_note);
+            web_dash.set_update(uv);
+            const bool busy_upd = uv.state == UpdateState::downloading ||
+                                  uv.state == UpdateState::verifying ||
+                                  uv.state == UpdateState::applying;
+            if (dash && busy_upd) {
+                dash->set_busy("Updating to v" + uv.latest_version, uv.status);
+                update_busy_shown = true;
+            } else if (dash && update_busy_shown && uv.state == UpdateState::failed) {
+                dash->set_busy("");
+                update_busy_shown = false;
+            }
+            if (uv.state == UpdateState::ready_restart && restart_at == 0) {
+                std::ofstream(kChoice) << (models.running.empty() ? std::string("none") : models.running) << "\n";
+                std::printf("ps5lm-app: update v%s applied; restarting via LoadExec\n", uv.latest_version.c_str());
+                if (dash) {
+                    dash->set_busy("Updated to v" + uv.latest_version, "Restarting PS5LM Strata cleanly...");
+                }
+                manual_screen_sleep = false;
+                screen_is_black = false;
+                restart_at = n + (ui_ok ? 3 : 1);
+            }
+        }
+        if (!initial_update_checked && (now - boot_us) >= 5000000) {
+            initial_update_checked = true;
+            last_local_upd_us = now;
+            updater.check_async(false);
+        } else if (initial_update_checked && (now - last_local_upd_us) >= 60000000) {
+            last_local_upd_us = now;
+            updater.check_async(true);
         }
         if (dash) {
             dash->set_live(live);
@@ -1487,6 +1533,10 @@ int main(int, char **) {
             std::printf("ps5lm-app: settings saved\n");
         } else if (req.kind == Dashboard::Request::sleep_screen) {
             manual_screen_sleep = true;
+        } else if (req.kind == Dashboard::Request::check_update) {
+            updater.check_async(false);
+        } else if (req.kind == Dashboard::Request::install_update) {
+            updater.install_async();
         } else if (req.kind == Dashboard::Request::toggle_headless) {
             models.settings = dash->settings();
             save_settings(kSettings.c_str(), models.settings);
@@ -1583,6 +1633,12 @@ int main(int, char **) {
                     web_dash.stop();
                     models.stop();
                     sceSystemServiceLoadExec("exit", nullptr);
+                    break;
+                case WebCommand::Kind::check_update:
+                    updater.check_async(false);
+                    break;
+                case WebCommand::Kind::install_update:
+                    updater.install_async();
                     break;
                 default:
                     break;

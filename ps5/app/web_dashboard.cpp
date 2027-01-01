@@ -148,7 +148,8 @@ std::string build_state_json(const Live & live, const Settings & settings,
                              const WebDisplayState & disp,
                              const std::string & io_note,
                              const std::string & debug_note,
-                             int web_port, int api_port) {
+                             int web_port, int api_port,
+                             const UpdateView & update) {
     nlohmann::json drives = nlohmann::json::array();
     for (const auto & d : live.drives) {
         drives.push_back({
@@ -243,6 +244,19 @@ std::string build_state_json(const Live & live, const Settings & settings,
         { "models", models },
         { "io_probe_note", io_note },
         { "debug_note", debug_note },
+        { "update", {
+            { "state", update_state_name(update.state) },
+            { "current_version", update.current_version.empty() ? std::string(PS5LM_VERSION) : update.current_version },
+            { "latest_version", update.latest_version },
+            { "source", update.source },
+            { "tag", update.tag },
+            { "notes", update.notes },
+            { "status", update.status },
+            { "error", update.error },
+            { "progress", update.progress },
+            { "available", update.available },
+            { "checked", update.checked },
+        } },
         { "settings", {
             { "auto_load", settings.auto_load },
             { "default_model", settings.default_model },
@@ -309,6 +323,11 @@ void WebDashboard::set_notes(const std::string & io_note, const std::string & de
     std::lock_guard<std::mutex> lock(state_mu_);
     io_note_    = io_note;
     debug_note_ = debug_note;
+}
+
+void WebDashboard::set_update(const UpdateView & u) {
+    std::lock_guard<std::mutex> lock(state_mu_);
+    update_ = u;
 }
 
 void WebDashboard::push_command(WebCommand cmd) {
@@ -459,14 +478,16 @@ void WebDashboard::handle_client(int fd) {
         Settings s;
         WebDisplayState d;
         std::string io_note, dbg_note;
+        UpdateView upd;
         {
             std::lock_guard<std::mutex> lock(state_mu_);
             s        = settings_;
             d        = disp_;
             io_note  = io_note_;
             dbg_note = debug_note_;
+            upd      = update_;
         }
-        send_json(fd, 200, "OK", build_state_json(live, s, d, io_note, dbg_note, port_, api_port_));
+        send_json(fd, 200, "OK", build_state_json(live, s, d, io_note, dbg_note, port_, api_port_, upd));
         return;
     }
 
@@ -521,6 +542,10 @@ void WebDashboard::handle_client(int fd) {
             cmd.kind = WebCommand::Kind::restart;
         } else if (action == "quit") {
             cmd.kind = WebCommand::Kind::quit;
+        } else if (action == "check_update") {
+            cmd.kind = WebCommand::Kind::check_update;
+        } else if (action == "install_update") {
+            cmd.kind = WebCommand::Kind::install_update;
         } else {
             send_json(fd, 400, "Bad Request", R"({"ok":false,"error":"unknown action"})");
             return;

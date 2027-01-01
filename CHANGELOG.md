@@ -5,6 +5,22 @@ Versions follow [semver](https://semver.org). The app's version is set in
 `v<version>` and ships `ps5lm-plus-v<version>.zip` (see `scripts/release-app.sh`).
 v0.1.x are the original PS5LM payload releases by Mert Cobanov.
 
+## [0.10.4]
+
+### Added
+- **Native Dual-Source Auto-Updater (`updater.{hpp,cpp}`, `updater_test.cpp`)**: checks both
+  `/data/ps5-drive/PPSA99582` (instant offline detection via `param.json` `contentVersion`) and
+  GitHub Releases (`drix93/ps5-strata-lm` `update-manifest.json` + raw `eboot.bin`/`param.json`)
+  automatically on boot and every 60 s locally. Verifies fSELF magic (`0x1D3D154F`) and SHA-256,
+  then atomically swaps files in-place into `/data/homebrew/PPSA99582` (no uninstall or PS5
+  reboot) and restarts cleanly via `LoadExec`.
+- **Highlighted Settings Update UI (`dashboard.{hpp,cpp}`, `web_dashboard_html.hpp`)**:
+  no extra top-level tab — when an update is available, the existing **Settings** tab, **Updates**
+  rail category, and **Install update & restart** row/card pulse with an emerald-teal highlight
+  animation on both the TV dashboard and the port `8082` web mirror.
+- **Release update manifest (`scripts/release-app.sh`, `.github/workflows/build-ps5.yml`)**:
+  publishes `update-manifest.json`, `eboot.bin`, and `param.json` alongside the zip on CI releases.
+
 ## [0.10.3]
 
 ### Added

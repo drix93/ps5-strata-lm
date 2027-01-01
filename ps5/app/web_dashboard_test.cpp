@@ -58,6 +58,22 @@ int main() {
 
     const std::string raw = ps5lm::build_state_json(live, s, disp, "OK 1118 MB/s", "Saved debug.txt", 8082, 8081);
     const auto j = nlohmann::json::parse(raw);
+    assert(j["update"]["available"] == false);
+    assert(j["update"]["state"] == "idle");
+
+    ps5lm::UpdateView uv;
+    uv.state           = ps5lm::UpdateState::available;
+    uv.current_version = "0.10.4";
+    uv.latest_version  = "0.10.5";
+    uv.source          = "ps5-drive";
+    uv.available       = true;
+    uv.checked         = true;
+    uv.status          = "v0.10.5 available (ps5-drive)";
+    const auto j2 = nlohmann::json::parse(ps5lm::build_state_json(live, s, disp, "OK", "dbg", 8082, 8081, uv));
+    assert(j2["update"]["available"] == true);
+    assert(j2["update"]["state"] == "available");
+    assert(j2["update"]["latest_version"] == "0.10.5");
+    assert(j2["update"]["source"] == "ps5-drive");
     assert(j.is_object());
     assert(j["version"].is_string());
     assert(j["web_port"] == 8082);

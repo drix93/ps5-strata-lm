@@ -7,6 +7,7 @@
 
 #include "settings.hpp"
 #include "stats.hpp"
+#include "updater.hpp"
 
 #include <atomic>
 #include <deque>
@@ -36,6 +37,8 @@ struct WebCommand {
         rescan,
         restart,
         quit,
+        check_update,
+        install_update,
     } kind = Kind::none;
     bool        bool_val = false;
     std::string text;
@@ -46,7 +49,8 @@ std::string build_state_json(const Live & live, const Settings & settings,
                              const WebDisplayState & disp,
                              const std::string & io_note,
                              const std::string & debug_note,
-                             int web_port, int api_port);
+                             int web_port, int api_port,
+                             const UpdateView & update = UpdateView{});
 
 class WebDashboard {
   public:
@@ -67,6 +71,7 @@ class WebDashboard {
     void set_settings(const Settings & s);
     void set_display_state(const WebDisplayState & disp);
     void set_notes(const std::string & io_note, const std::string & debug_note);
+    void set_update(const UpdateView & u);
     bool pop_command(WebCommand & out);
 
   private:
@@ -88,6 +93,7 @@ class WebDashboard {
     WebDisplayState        disp_;
     std::string            io_note_;
     std::string            debug_note_;
+    UpdateView             update_;
 
     std::mutex             cmd_mu_;
     std::deque<WebCommand> cmds_;

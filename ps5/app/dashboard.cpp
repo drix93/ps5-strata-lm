@@ -171,7 +171,8 @@ constexpr int          kMarketRows = 9;
 // ---- Settings: categories of rows, after the kit's "Control Room" ---------------
 
 enum class Setting : int { auto_load, default_model, ctx_cap, kv_type, sounds, tools, scratch_limit, clear_scratch, download_dir,
-                           debug_report, kernel_log, io_probe, sleep_screen, auto_sleep_screen, headless };
+                           debug_report, kernel_log, io_probe, sleep_screen, auto_sleep_screen, headless,
+                           check_update, install_update };
 
 struct SettingRow {
     Setting      id;
@@ -212,11 +213,15 @@ constexpr SettingCategory kCategories[] = {
         { Setting::auto_sleep_screen, "Auto-sleep while generating", "Automatically sleeps the TV while generating and wakes 3 s after." },
         { Setting::headless, "Headless boot (+420 MiB)", "Skips TV OpenGL UI on launch to expand Strata cache. Restarts app; Options restores TV." } },
       3 },
+    { "Updates", "In-place updates from /data/ps5-drive or GitHub Releases (no uninstall or reboot).",
+      { { Setting::check_update, "Check for updates", "Checks /data/ps5-drive and GitHub Releases for a newer PS5LM Strata build." },
+        { Setting::install_update, "Install update & restart", "Verifies SHA-256, updates in-place (no uninstall or reboot), and restarts cleanly." } },
+      2 },
     { "Credits", "PS5LM Strata is built on open-source GPL-3.0 work by these authors.",
       {},
       0 },
 };
-constexpr int kCategoryCount = 6;
+constexpr int kCategoryCount = 7;
 
 constexpr uint32_t     kCtxSteps[] = { 4096, 8192, 16384, 32768, 65536, 131072 };
 constexpr const char * kKvSteps[] = { "auto", "f16", "q8_0", "q4_0" };
@@ -526,6 +531,8 @@ bool step_setting(Settings & s, Setting id, int dir, const std::vector<ModelRow>
         case Setting::debug_report: return false;
         case Setting::io_probe: return false;
         case Setting::sleep_screen: return false;
+        case Setting::check_update: return false;
+        case Setting::install_update: return false;
         case Setting::download_dir: {
             // Each mounted drive in turn; a missing one counts as before the first.
             int at = -1;
@@ -548,7 +555,7 @@ bool step_setting(Settings & s, Setting id, int dir, const std::vector<ModelRow>
 }  // namespace
 
 void Dashboard::update_settings(const hui::InputFrame & input, ui::Feedback & feedback) {
-    if (debug_confirm_ || klog_confirm_ || headless_confirm_) {
+    if (debug_confirm_ || klog_confirm_ || headless_confirm_ || update_confirm_) {
         if (input.is_pressed(Action::confirm)) {
             if (debug_confirm_) {
                 settings_.debug_report_seen = true;
@@ -556,14 +563,16 @@ void Dashboard::update_settings(const hui::InputFrame & input, ui::Feedback & fe
             } else if (headless_confirm_) {
                 settings_.headless = true;
                 request_ = { Request::toggle_headless, "" };
+            } else if (update_confirm_) {
+                request_ = { Request::install_update, "" };
             } else {
                 settings_.kernel_log = true;
                 request_ = { Request::settings, "" };
             }
-            debug_confirm_ = klog_confirm_ = headless_confirm_ = false;
+            debug_confirm_ = klog_confirm_ = headless_confirm_ = update_confirm_ = false;
             feedback.play(hui::audio::Cue::saved);
         } else if (input.is_pressed(Action::back)) {
-            debug_confirm_ = klog_confirm_ = headless_confirm_ = false;
+            debug_confirm_ = klog_confirm_ = headless_confirm_ = update_confirm_ = false;
             feedback.play(hui::audio::Cue::back);
         }
         return;
@@ -600,14 +609,23 @@ void Dashboard::update_settings(const hui::InputFrame & input, ui::Feedback & fe
         }
     }
     const Setting id = c.rows[setting_row_].id;
-    if (id == Setting::clear_scratch || id == Setting::debug_report || id == Setting::io_probe || id == Setting::sleep_screen) {
+    if (id == Setting::clear_scratch || id == Setting::debug_report || id == Setting::io_probe ||
+        id == Setting::sleep_screen || id == Setting::check_update || id == Setting::install_update) {
         if (input.is_pressed(Action::confirm) && id == Setting::debug_report && !settings_.debug_report_seen) {
             debug_confirm_ = true;  // what a report holds, once, before the first
             feedback.play(hui::audio::Cue::modal_open);
+        } else if (input.is_pressed(Action::confirm) && id == Setting::install_update) {
+            if (update_.available) {
+                update_confirm_ = true;
+                feedback.play(hui::audio::Cue::modal_open);
+            } else {
+                feedback.play(hui::audio::Cue::error, 1.0f, 0.0f, 0.6f);
+            }
         } else if (input.is_pressed(Action::confirm)) {
             request_ = { id == Setting::clear_scratch ? Request::clear_scratch
                          : id == Setting::io_probe    ? Request::io_probe
                          : id == Setting::sleep_screen ? Request::sleep_screen
+                         : id == Setting::check_update ? Request::check_update
                                                       : Request::debug_report,
                          "" };
             feedback.play(hui::audio::Cue::saved);
@@ -1353,8 +1371,17 @@ void Dashboard::draw_tabs(gfx::DrawList & list) const {
         ws[(size_t) i] = f.semibold.measure(kPageNames[i], 22);
         x -= 28 + ws[(size_t) i];
         xs[(size_t) i] = x;
-        ui::text(list, i == page_ ? f.semibold : f.regular, kPageNames[i], x, 114, 22,
-                 kInk.with_alpha(i == page_ ? 1.0f : kMuted));
+        const bool hi_settings = (i == 1 && update_.available);
+        if (hi_settings) {
+            const float pulse = ui::breathe(clock_, 1.5f);
+            const Rect pill{ x - 14, 88, ws[(size_t) i] + 34, 38 };
+            list.glow(pill, 19, 14, kBrand.with_alpha(0.18f + 0.22f * pulse));
+            list.bordered_rect(pill, 19, kBrand.with_alpha(0.09f + 0.08f * pulse), 1.8f,
+                               kBrand.with_alpha(0.55f + 0.45f * pulse));
+            list.circle(pill.x + pill.w - 11, pill.cy(), 4.5f, kBrand.with_alpha(0.65f + 0.35f * pulse));
+        }
+        ui::text(list, i == page_ || hi_settings ? f.semibold : f.regular, kPageNames[i], x, 114, 22,
+                 hi_settings ? kBrand : kInk.with_alpha(i == page_ ? 1.0f : kMuted));
     }
     x -= 16 + ui::button_width(ui::Button::l1, 26);
     ui::draw_button(list, f, style, ui::Button::l1, x, 106, 26);
@@ -1624,9 +1651,17 @@ void Dashboard::draw_settings(gfx::DrawList & list) const {
     for (int i = 0; i < kCategoryCount; ++i) {
         const Rect r = rail_rect(i);
         const bool active = i == setting_category_;
+        const bool hi_upd = (i == 5 && update_.available);
         const float x = r.x - 28.0f * (1.0f - tween::stagger(page_age_, i, 0.05f, 0.4f));
-        ui::text(list, active ? f.semibold : f.regular, kCategories[i].name, x + 40, r.cy() + 10, 28,
-                 kInk.with_alpha(active ? 1.0f : 0.68f));
+        if (hi_upd) {
+            const float pulse = ui::breathe(clock_, 1.5f);
+            list.glow(r, 18, 16, kBrand.with_alpha(0.16f + 0.18f * pulse));
+            list.bordered_rect(r, 18, kBrand.with_alpha(0.08f + 0.07f * pulse), 1.8f,
+                               kBrand.with_alpha(0.5f + 0.45f * pulse));
+            list.circle(r.x + r.w - 24, r.cy(), 5.5f, kBrand.with_alpha(0.65f + 0.35f * pulse));
+        }
+        ui::text(list, active || hi_upd ? f.semibold : f.regular, kCategories[i].name, x + 40, r.cy() + 10, 28,
+                 hi_upd ? kBrand : kInk.with_alpha(active ? 1.0f : 0.68f));
     }
     list.rounded_rect({ kRailX + 8, rail_rect(setting_category_).y + 20, 4, kRailH - 40 }, 2, kCyan);
 
@@ -1662,12 +1697,18 @@ void Dashboard::draw_settings(gfx::DrawList & list) const {
         const bool focused = in_rows_ && i == setting_row_;
         const float y = r.y + 16.0f * (1.0f - tween::stagger(page_age_, i + 1, 0.06f, 0.4f));
         const Rect row{ r.x, y, r.w, r.h };
-        if (!focused) {
+        const SettingRow & sr = c.rows[i];
+        const bool hi_row = (sr.id == Setting::install_update && update_.available);
+        if (hi_row) {
+            const float pulse = ui::breathe(clock_, 1.5f);
+            list.glow(row, 18, 16, kBrand.with_alpha(0.16f + 0.2f * pulse));
+            list.bordered_rect(row, 18, kBrand.with_alpha(0.08f + 0.08f * pulse), 2.0f,
+                               kBrand.with_alpha(0.55f + 0.45f * pulse));
+        } else if (!focused) {
             list.rounded_rect(row, 18, kInk.with_alpha(0.035f));
         }
-        const SettingRow & sr = c.rows[i];
-        ui::text(list, focused ? f.semibold : f.regular, sr.label, row.x + 28, row.cy() + 10, 28,
-                 kInk.with_alpha(focused ? 1.0f : 0.84f));
+        ui::text(list, focused || hi_row ? f.semibold : f.regular, sr.label, row.x + 28, row.cy() + 10, 28,
+                 hi_row ? kBrand : kInk.with_alpha(focused ? 1.0f : 0.84f));
         const float right = row.x + row.w - 28;
         if (is_toggle(sr.id)) {
             const bool on = toggle_value(settings_, sr.id);
@@ -1682,17 +1723,36 @@ void Dashboard::draw_settings(gfx::DrawList & list) const {
             ui::text(list, f.regular, on ? "On" : "Off", pill.x - 20, row.cy() + 8, 24,
                      kInk.with_alpha(focused ? 0.95f : 0.66f), gfx::Align::right);
         } else if (sr.id == Setting::clear_scratch || sr.id == Setting::debug_report || sr.id == Setting::io_probe ||
-                   sr.id == Setting::sleep_screen) {
+                   sr.id == Setting::sleep_screen || sr.id == Setting::check_update || sr.id == Setting::install_update) {
             // An action row: what it would delete, the last report/probe, and a chevron.
             char t[48];
             std::snprintf(t, sizeof(t), "%.2f GiB in the folder", live_.scratch_gib);
-            const std::string v = sr.id == Setting::clear_scratch ? std::string(t)
-                                  : sr.id == Setting::io_probe    ? io_probe_note_
-                                  : sr.id == Setting::sleep_screen ? std::string("Options also toggles")
-                                                                  : debug_note_;
-            ui::text(list, f.regular, f.regular.font->fit(v, 24, 620), right - 34, row.cy() + 8, 24,
-                     kInk.with_alpha(focused ? 0.8f : 0.55f), gfx::Align::right);
-            const Color ink = focused ? (sr.id == Setting::clear_scratch ? kRose : kCyan) : kInk.with_alpha(0.6f);
+            std::string v;
+            Color ink = focused ? (sr.id == Setting::clear_scratch ? kRose : kCyan) : kInk.with_alpha(0.6f);
+            if (sr.id == Setting::clear_scratch) {
+                v = t;
+            } else if (sr.id == Setting::io_probe) {
+                v = io_probe_note_;
+            } else if (sr.id == Setting::sleep_screen) {
+                v = "Options also toggles";
+            } else if (sr.id == Setting::check_update) {
+                v = update_.state == UpdateState::checking ? std::string("Checking...")
+                  : update_.available ? ("v" + update_.latest_version + " found")
+                  : update_.checked ? std::string("Up to date") : std::string("Press Cross to check");
+            } else if (sr.id == Setting::install_update) {
+                if (update_.available) {
+                    v = "Install v" + update_.latest_version + " (" + update_.source + ")";
+                    ink = kBrand;
+                } else {
+                    v = "Up to date";
+                }
+            } else {
+                v = debug_note_;
+            }
+            ui::text(list, sr.id == Setting::install_update && update_.available ? f.semibold : f.regular,
+                     f.regular.font->fit(v, 24, 620), right - 34, row.cy() + 8, 24,
+                     sr.id == Setting::install_update && update_.available ? kBrand : kInk.with_alpha(focused ? 0.8f : 0.55f),
+                     gfx::Align::right);
             list.line(right - 12, row.cy() - 9, right - 3, row.cy(), 3.0f, ink);
             list.line(right - 12, row.cy() + 9, right - 3, row.cy(), 3.0f, ink);
         } else {
@@ -1714,6 +1774,40 @@ void Dashboard::draw_settings(gfx::DrawList & list) const {
                      tint.with_alpha(left_ok ? rest : 0.16f), gfx::Align::center);
             ui::text(list, f.mono, "\xE2\x96\xB6", cx + w * 0.5f - 12, row.cy() + 10, 30,
                      tint.with_alpha(right_ok ? rest : 0.16f), gfx::Align::center);
+        }
+    }
+    // Version & Update Status card inside the Updates category panel.
+    if (setting_category_ == 5) {
+        const Rect card{ kSettingsPanel.x + 28, kSetRowsY + 2 * kSetRowPitch + 24, kSettingsPanel.w - 56, 260 };
+        list.bordered_rect(card, 18, kInk.with_alpha(0.035f), 1.5f,
+                           update_.available ? kBrand.with_alpha(0.55f) : kInk.with_alpha(0.08f));
+        caps(list, f, "VERSION & UPDATE STATUS", card.x + 28, card.y + 42, 16, update_.available ? kBrand : kCyan);
+        const std::string latest = update_.available
+            ? ("v" + update_.latest_version + " (" + update_.source + ")")
+            : (update_.checked ? std::string("Up to date") : std::string("Not checked yet"));
+        const std::string state_line = !update_.error.empty() ? update_.error
+            : !update_.status.empty() ? update_.status
+            : std::string("Checks /data/ps5-drive and GitHub Releases automatically.");
+        const struct { const char * k; std::string v; Color c; } info[3] = {
+            { "INSTALLED", "v" PS5LM_VERSION, kInk },
+            { "LATEST", latest, update_.available ? kBrand : kInk.with_alpha(0.85f) },
+            { !update_.error.empty() ? "ERROR" : "STATUS", state_line, !update_.error.empty() ? kRose : kInk.with_alpha(kMuted) },
+        };
+        for (int k = 0; k < 3; ++k) {
+            const float y = card.y + 92 + k * 44.0f;
+            caps(list, f, info[k].k, card.x + 28, y, 15, kInk.with_alpha(kMuted));
+            ui::text(list, k == 2 ? f.regular : f.mono,
+                     f.regular.font->fit(info[k].v, 22, card.w - 260),
+                     card.x + 210, y + 2, 22, info[k].c);
+        }
+        const bool busy_upd = update_.state == UpdateState::downloading ||
+                              update_.state == UpdateState::verifying ||
+                              update_.state == UpdateState::applying;
+        if (busy_upd) {
+            bar(list, { card.x + 28, card.y + card.h - 38, card.w - 56, 12 }, update_.progress, kBrand);
+        } else if (!update_.notes.empty() && update_.available) {
+            ui::text(list, f.regular, f.regular.font->fit(update_.notes, 18, card.w - 56),
+                     card.x + 28, card.y + card.h - 24, 18, kInk.with_alpha(kFaint));
         }
     }
     // The focused row's help under a hairline at the foot of the panel.
@@ -2050,7 +2144,8 @@ void Dashboard::draw_hints(DashboardFrame & frame) const {
     } else if (page_ == 1) {
         const Setting row_id = kCategories[setting_category_].rows[setting_row_].id;
         const bool action = row_id == Setting::clear_scratch || row_id == Setting::debug_report ||
-                            row_id == Setting::io_probe || row_id == Setting::sleep_screen;
+                            row_id == Setting::io_probe || row_id == Setting::sleep_screen ||
+                            row_id == Setting::check_update || row_id == Setting::install_update;
         const bool toggle = in_rows_ && (is_toggle(row_id) || action);
         if (!in_rows_) {
             const ui::Hint hints[] = { { ui::Button::dpad, "Choose" }, { ui::Button::cross, "Open" } };
@@ -2061,6 +2156,8 @@ void Dashboard::draw_hints(DashboardFrame & frame) const {
                                                             : row_id == Setting::debug_report ? "Save"
                                                             : row_id == Setting::io_probe     ? "Run"
                                                             : row_id == Setting::sleep_screen ? "Sleep"
+                                                            : row_id == Setting::check_update ? "Check"
+                                                            : row_id == Setting::install_update ? "Update"
                                                                                               : "Switch" },
                                        { ui::Button::circle, "Back" } };
             const ui::Hint plain[] = { { ui::Button::dpad, "Change" }, { ui::Button::circle, "Back" } };
@@ -2174,6 +2271,15 @@ void Dashboard::draw(DashboardFrame & frame) const {
                     "Turn it on when someone asks for the kernel log, reproduce the problem, save a report, then turn it "
                     "off. A restart for a model starts the collection again.",
                     "Turn it on", "Keep it off");
+    } else if (update_confirm_) {
+        const std::string head = "Update v" PS5LM_VERSION " to v" + update_.latest_version + "?";
+        const std::string body = "Source: " + update_.source +
+                                 ". Downloads/copies eboot.bin and param.json into /data/homebrew/PPSA99582, verifies "
+                                 "fSELF header and SHA-256, swaps them atomically in-place (no uninstall or PS5 reboot), "
+                                 "and restarts cleanly while keeping your loaded model.";
+        draw_notice(frame.overlay, "UPDATE AVAILABLE", head.c_str(), body.c_str(),
+                    "Your models, STRP profiles, settings, and RADV shader cache stay intact.",
+                    "Update & restart", "Cancel");
     } else if (headless_confirm_) {
         draw_notice(frame.overlay, "HEADLESS BOOT", "Restart without the TV OpenGL dashboard?",
                     "PS5LM Strata will skip initializing the TV display on launch to reclaim about 420 MiB of direct "

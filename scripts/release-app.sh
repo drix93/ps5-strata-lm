@@ -27,5 +27,31 @@ mkdir -p "$out"
 rm -f "$zip"
 (cd "$(dirname "$app")" && zip -qr -X "$zip" "$title")
 (cd "$out" && sha256sum "$(basename "$zip")" > "$(basename "$zip").sha256")
+cp -f "$app/eboot.bin" "$out/eboot.bin"
+cp -f "$app/sce_sys/param.json" "$out/param.json"
+python3 - "$version" "$content" "$title" "${RELEASE_TAG:-v$version-ci}" "$out" <<'PYEOF'
+import hashlib, json, pathlib, sys
+version, content, title, tag, out_dir = sys.argv[1:6]
+out = pathlib.Path(out_dir)
+files = []
+for rel, asset in (("eboot.bin", "eboot.bin"), ("sce_sys/param.json", "param.json")):
+    data = (out / asset).read_bytes()
+    files.append({
+        "path": rel,
+        "asset": asset,
+        "size": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+    })
+manifest = {
+    "version": version,
+    "contentVersion": content,
+    "titleId": title,
+    "tag": tag,
+    "notes": f"PS5LM Strata v{version}",
+    "files": files,
+}
+(out / "update-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+PYEOF
 echo "release-app: $zip ($(du -h "$zip" | cut -f1))"
 cat "$zip.sha256"
+echo "release-app: generated $out/update-manifest.json"

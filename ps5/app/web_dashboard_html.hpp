@@ -85,6 +85,30 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
   .status-pill .dot.failed { background: var(--rose); color: var(--rose); }
   .status-pill .dot.no_model { background: var(--amber); color: var(--amber); }
   @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .45; } }
+  @keyframes updatePulse {
+    0%,100% { box-shadow: 0 0 0 1px rgba(56,217,169,.5), 0 0 14px rgba(56,217,169,.22); }
+    50% { box-shadow: 0 0 0 2px rgba(56,217,169,.95), 0 0 26px rgba(56,217,169,.45); }
+  }
+  .tab.has-update {
+    color: var(--brand) !important;
+    font-weight: 600;
+    background: rgba(56,217,169,.12);
+    animation: updatePulse 1.8s ease-in-out infinite;
+    padding-right: 24px;
+  }
+  .tab.has-update::before {
+    content: ""; position: absolute; right: 9px; top: 50%; width: 7px; height: 7px; margin-top: -3.5px;
+    border-radius: 50%; background: var(--brand); box-shadow: 0 0 10px var(--brand);
+    animation: pulse 1.2s ease-in-out infinite;
+  }
+  .panel.has-update {
+    border-color: rgba(56,217,169,.75);
+    animation: updatePulse 2s ease-in-out infinite;
+  }
+  .btn.update-ready {
+    border-color: var(--brand); background: rgba(56,217,169,.20); color: #eafff8; font-weight: 600;
+    animation: updatePulse 1.8s ease-in-out infinite;
+  }
 
   .toast {
     position: fixed; right: 20px; bottom: 20px; z-index: 50; max-width: 380px;
@@ -260,7 +284,7 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
     <nav class="tabs" aria-label="Views">
       <button class="tab active" data-tab="dash">Dashboard</button>
       <button class="tab" data-tab="models">Models</button>
-      <button class="tab" data-tab="settings">Settings</button>
+      <button class="tab" data-tab="settings" id="tabSettings">Settings</button>
       <button class="tab" data-tab="logs">Logs</button>
     </nav>
     <div class="hdr-actions">
@@ -405,6 +429,33 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
   <!-- SETTINGS -->
   <section class="view" id="view-settings">
     <div class="set-grid">
+      <article class="panel" id="updCard">
+        <div class="panel-hdr">
+          <span class="lbl c-brand">Version &amp; Updates</span>
+          <span class="badge fit" id="updBadge" style="display:none;">UPDATE AVAILABLE</span>
+        </div>
+        <div class="set-row">
+          <div>
+            <div class="label">Installed version</div>
+            <div class="desc mono" id="updCur">v&mdash;</div>
+          </div>
+          <div class="mono" style="font-size:13px;" id="updLatest">&mdash;</div>
+        </div>
+        <div class="set-row">
+          <div style="flex:1;min-width:0;">
+            <div class="label">Status</div>
+            <div class="desc" id="updStatus">Checks /data/ps5-drive and GitHub Releases automatically.</div>
+            <div class="bar-track" id="updBarTrack" style="display:none;margin-top:8px;">
+              <div class="bar-fill" id="updBar" style="width:0%;background:var(--brand);"></div>
+            </div>
+          </div>
+        </div>
+        <div class="btn-bar">
+          <button class="btn normal cyan" id="btnCheckUpd">Check for Updates</button>
+          <button class="btn normal" id="btnInstallUpd" disabled>Up to date</button>
+        </div>
+      </article>
+
       <article class="panel">
         <div class="panel-hdr"><span class="lbl c-brand">Display &amp; Headless</span></div>
         <div class="set-row">
@@ -673,6 +724,9 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
     $('stateWord').textContent = words[d.state] || String(d.state || '').toUpperCase();
 
     var disp = d.display || {};
+    var upd = d.update || {};
+    var tabS = $('tabSettings');
+    if (tabS) tabS.classList.toggle('has-update', !!upd.available);
     var bScr = $('btnScreen');
     if (!disp.ui_available || disp.headless) {
       bScr.textContent = 'Headless';
@@ -891,6 +945,37 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
   function renderSettings(d) {
     var s = d.settings || {};
     var disp = d.display || {};
+    var upd = d.update || {};
+    var hasUpd = !!upd.available;
+    $('updCard').classList.toggle('has-update', hasUpd);
+    $('updBadge').style.display = hasUpd ? 'inline-flex' : 'none';
+    $('updCur').textContent = 'v' + (upd.current_version || d.version || '');
+    $('updLatest').textContent = hasUpd
+      ? ('Latest: v' + upd.latest_version + ' (' + upd.source + ')')
+      : (upd.checked ? 'Up to date' : 'Not checked');
+    $('updLatest').style.color = hasUpd ? 'var(--brand)' : 'var(--muted)';
+    var stTxt = upd.error || upd.status || 'Checks /data/ps5-drive and GitHub Releases automatically.';
+    $('updStatus').textContent = stTxt;
+    $('updStatus').style.color = upd.error ? 'var(--rose)' : 'var(--muted)';
+    var busyUpd = (upd.state === 'downloading' || upd.state === 'verifying' || upd.state === 'applying');
+    $('updBarTrack').style.display = busyUpd ? 'block' : 'none';
+    $('updBar').style.width = Math.round((upd.progress || 0) * 100) + '%';
+    var bi = $('btnInstallUpd');
+    if (busyUpd) {
+      bi.textContent = 'Updating\u2026 ' + Math.round((upd.progress || 0) * 100) + '%';
+      bi.disabled = true;
+      bi.className = 'btn normal brand';
+    } else if (hasUpd) {
+      bi.textContent = 'Install v' + upd.latest_version + ' & Restart';
+      bi.disabled = false;
+      bi.className = 'btn normal update-ready';
+    } else {
+      bi.textContent = 'Up to date';
+      bi.disabled = true;
+      bi.className = 'btn normal';
+    }
+    $('btnCheckUpd').disabled = (upd.state === 'checking' || busyUpd);
+    $('btnCheckUpd').textContent = (upd.state === 'checking') ? 'Checking\u2026' : 'Check for Updates';
     $('ioNote').textContent = d.io_probe_note || 'Saves /data/ps5-drive/ioprobe-results.txt';
     $('dbgNote').textContent = d.debug_note || 'Writes logs & console state to debug/.';
     $('scratchDesc').textContent = fmt(d.scratch_gib || 0, 2) + ' GiB currently in /data/PS5LM/scratch';
@@ -1047,6 +1132,14 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
   bindSetting('setDownloadDir', function (el) { postAction({ action: 'set_settings', settings: { download_dir: el.value } }, 'Download dir saved'); });
   bindSetting('setKlog', function (el) { postAction({ action: 'set_settings', settings: { kernel_log: el.checked } }, 'Kernel log setting saved'); });
 
+  $('btnCheckUpd').onclick = function () { postAction({ action: 'check_update' }, 'Checking for updates\u2026'); };
+  $('btnInstallUpd').onclick = function () {
+    var upd = (state && state.update) || {};
+    if (!upd.available) return;
+    if (confirm('Update PS5LM Strata to v' + upd.latest_version + ' (' + upd.source + ')?\nVerifies fSELF & SHA-256, updates in-place (no uninstall or PS5 reboot), and restarts cleanly.')) {
+      postAction({ action: 'install_update' }, 'Installing v' + upd.latest_version + '\u2026');
+    }
+  };
   $('btnIoProbe').onclick = function () { postAction({ action: 'io_probe' }, 'NVMe I/O probe started'); };
   $('btnClearScratch').onclick = function () {
     if (confirm('Delete all files in /data/PS5LM/scratch?')) postAction({ action: 'clear_scratch' }, 'Scratch cleared');

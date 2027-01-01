@@ -70,7 +70,7 @@ jobs:
           (command -v magick || command -v convert)
           echo "VULKAN_SDK=${VULKAN_SDK:-unset}"
 
-      - name: Run host unit tests (model_plan_test, web_dashboard_test)
+      - name: Run host unit tests (model_plan_test, web_dashboard_test, updater_test)
         run: |
           clang++ -std=c++17 -O2 -Wall -Wextra \
             ps5/app/model_plan.cpp ps5/app/model_plan_test.cpp \
@@ -81,6 +81,14 @@ jobs:
             ps5/app/settings.cpp ps5/app/web_dashboard.cpp ps5/app/web_dashboard_test.cpp \
             -o "$RUNNER_TEMP/web_dashboard_test"
           "$RUNNER_TEMP/web_dashboard_test"
+          clang -O2 -I third_party/llama.cpp/vendor/hash \
+            -c third_party/llama.cpp/vendor/hash/sha256/sha256.c \
+            -o "$RUNNER_TEMP/sha256.o"
+          clang++ -std=c++20 -O2 -Wall -Wextra -DPS5LM_HOST_TEST \
+            -I third_party/llama.cpp/vendor -I third_party/llama.cpp/vendor/hash -I ps5/app \
+            ps5/app/updater.cpp ps5/app/updater_test.cpp "$RUNNER_TEMP/sha256.o" \
+            -o "$RUNNER_TEMP/updater_test"
+          "$RUNNER_TEMP/updater_test"
 
       - name: Record llama.cpp revision
         id: llama-meta
@@ -221,7 +229,7 @@ jobs:
             PS5_OPENGL_SDK="$GLSDK" \
             LLAMA_PREBUILT="${{ steps.llama-cache.outputs.cache-hit == 'true' && '1' || '0' }}" \
             bash scripts/build-app.sh
-            bash scripts/release-app.sh
+            RELEASE_TAG=v0.10.4-ci bash scripts/release-app.sh
             ls -lh build/release/
           } 2>&1 | tee "$LOG"
 
@@ -263,22 +271,28 @@ jobs:
           path: |
             build/release/ps5lm-strata-v*.zip
             build/release/ps5lm-strata-v*.zip.sha256
+            build/release/update-manifest.json
+            build/release/eboot.bin
+            build/release/param.json
             probes/ioprobe/ioprobe.elf
 
-      - name: Publish rolling CI pre-release (v0.10.3-ci)
+      - name: Publish rolling CI pre-release (v0.10.4-ci)
         if: success()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          if gh release view v0.10.3-ci >/dev/null 2>&1; then
-            gh release delete v0.10.3-ci --cleanup-tag --yes
+          if gh release view v0.10.4-ci >/dev/null 2>&1; then
+            gh release delete v0.10.4-ci --cleanup-tag --yes
           fi
-          gh release create v0.10.3-ci \
+          gh release create v0.10.4-ci \
             build/release/ps5lm-strata-v*.zip \
             build/release/ps5lm-strata-v*.zip.sha256 \
+            build/release/update-manifest.json \
+            build/release/eboot.bin \
+            build/release/param.json \
             probes/ioprobe/ioprobe.elf \
             --prerelease \
             --target "${GITHUB_SHA}" \
-            --title "PS5LM Strata v0.10.3 (CI)" \
+            --title "PS5LM Strata v0.10.4 (CI)" \
             --notes "Automated CI build from commit ${GITHUB_SHA}."
