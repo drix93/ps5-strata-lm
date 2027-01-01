@@ -5,6 +5,24 @@ Versions follow [semver](https://semver.org). The app's version is set in
 `v<version>` and ships `ps5lm-plus-v<version>.zip` (see `scripts/release-app.sh`).
 v0.1.x are the original PS5LM payload releases by Mert Cobanov.
 
+## [0.10.1]
+
+### Fixed
+- **Qwen4 QSA/DSA indexer KV accounting (`model_plan.{hpp,cpp}`)**: parsed
+  `attention.indexer.key_length` and `attention.compress_ratios` so `kv_bytes_per_token()` includes
+  the pooled indexer KV cache (`mem_idx`, ~93.5 MiB at 32k `q8_0`).
+- **Calibrated Strata unified-pool reserve (`model_plan.cpp`)**: raised `strata_reserve` to cover
+  PS5 unified Direct Memory overhead (CPU heap, RADV staging/alignment, `ctx_tgt` compute,
+  `ctx_draft` MTP compute/output, PLE row cache, and shader compilation), fixing the 90.1 MiB
+  `ggml_gallocr_reserve_n_impl` OOM observed when loading `Qwen4-35B-A3B-UD-IQ2_XS` on PS5.
+- **File tools on LAN (`main.cpp`)**: passed `--allow-unauthenticated-tools` alongside `--tools`
+  so enabling File tools in Settings works with `--host 0.0.0.0` under `llama.cpp b13023`.
+
+### Changed
+- Added `-lv 4` when no verbosity flag is set so `llama.log` captures `llama_disk_store`,
+  `llama_moe_cache` pre-warm speed, and memory breakdown info lines; logged post-load and failure
+  Direct Memory / CPU heap stats in `app.log`.
+
 ## [0.10.0]
 
 ### Added

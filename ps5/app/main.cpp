@@ -784,8 +784,14 @@ struct Models {
 
     void start(const std::string & path, std::vector<std::string> args, StatsCollector & stats, const Live & model_part) {
         // llama.cpp's own log, written as it goes (it survives a crash), and
-        // the metrics the dashboard reads.
+        // the metrics the dashboard reads. -lv 4 exposes LLAMA_LOG_INFO lines
+        // (llama_disk_store, MoE cache stats, memory breakdown) in llama.log.
         args.insert(args.begin(), { "--log-file", kLlamaLog });
+        if (std::find(args.begin(), args.end(), "-lv") == args.end() &&
+            std::find(args.begin(), args.end(), "--verbosity") == args.end() &&
+            std::find(args.begin(), args.end(), "--log-verbosity") == args.end()) {
+            args.insert(args.begin(), { "-lv", "4" });
+        }
         if (std::find(args.begin(), args.end(), "--metrics") == args.end()) {
             args.push_back("--metrics");
         }
@@ -796,7 +802,7 @@ struct Models {
             std::filesystem::create_directories(kScratch, ec);
             setenv("LLAMA_TOOLS_ROOT", kScratch.c_str(), 1);
             chdir(kScratch.c_str());
-            args.insert(args.end(), { "--tools", kTools });
+            args.insert(args.end(), { "--tools", kTools, "--allow-unauthenticated-tools" });
         }
         for (const auto & a : args) {
             std::printf("ps5lm-app: arg %s\n", a.c_str());
@@ -1278,11 +1284,13 @@ int main(int, char **) {
         const hui::InputFrame input = tracker.update(std::span<const hui::PadSample>(samples, count), (uint64_t) now);
         Live live = stats.snapshot();
         if (g_server_rc >= 0 && live.state != ServerState::failed && live.state != ServerState::no_model) {
+            log_memory("after server failed");
             stats.set_state(ServerState::failed);
             notify("PS5LM Strata: the server stopped, see /data/PS5LM/llama.log");
         }
         const bool serving = live.state == ServerState::ready || live.state == ServerState::generating;
         if (serving && !was_serving) {
+            log_memory("when ready");
             notify("PS5LM Strata: ready, chat in a browser on this network");
         }
         was_serving = serving;

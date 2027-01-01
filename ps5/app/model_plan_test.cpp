@@ -54,6 +54,16 @@ void push_kv_u32(std::string & buf, const std::string & k, uint32_t v) {
     push_u32(buf, v);
 }
 
+void push_kv_u32_arr(std::string & buf, const std::string & k, const std::vector<uint32_t> & vals) {
+    push_str(buf, k);
+    push_u32(buf, 9);  // ARRAY
+    push_u32(buf, 4);  // U32 element type
+    push_u64(buf, vals.size());
+    for (uint32_t v : vals) {
+        push_u32(buf, v);
+    }
+}
+
 void push_tensor_desc(std::string & buf, const std::string & name, const std::vector<uint64_t> & dims, uint32_t type) {
     push_str(buf, name);
     push_u32(buf, static_cast<uint32_t>(dims.size()));
@@ -70,7 +80,7 @@ std::string build_qwen4_gguf_header(uint32_t split_count, bool with_tensors = fa
     push_u32(h, 3);            // version
     const uint64_t n_tensors = with_tensors ? (inline_ple ? 4 : 3) : 0;
     push_u64(h, n_tensors);
-    const uint64_t n_kv = split_count > 1 ? 13 : 12;
+    const uint64_t n_kv = split_count > 1 ? 15 : 14;
     push_u64(h, n_kv);
     push_kv_str(h, "general.architecture", "qwen4exp");
     push_kv_str(h, "general.name", "Qwen4-35B-A3B");
@@ -80,6 +90,8 @@ std::string build_qwen4_gguf_header(uint32_t split_count, bool with_tensors = fa
     push_kv_u32(h, "qwen4exp.attention.head_count_kv", 2);
     push_kv_u32(h, "qwen4exp.attention.key_length", 256);
     push_kv_u32(h, "qwen4exp.attention.value_length", 256);
+    push_kv_u32(h, "qwen4exp.attention.indexer.key_length", 128);
+    push_kv_u32_arr(h, "qwen4exp.attention.compress_ratios", { 0, 0, 0, 4 });
     push_kv_u32(h, "qwen4exp.full_attention_interval", 4);
     push_kv_u32(h, "qwen4exp.context_length", 1048576);
     push_kv_u32(h, "qwen4exp.embedding_length_per_layer_input", 128);
@@ -112,6 +124,7 @@ void run_synthetic_tests(double budget) {
         assert(m.ok);
         assert(m.arch == "qwen4exp");
         assert(m.n_layer == 40 && m.n_kv_layers() == 10);
+        assert(m.indexer_key_length == 128 && m.indexer_kpool == 4);
         assert(m.has_ple && m.has_mtp && m.split_count == 2);
         const ps5lm::Preset * pre = ps5lm::find_preset(m);
         assert(pre && std::string(pre->label) == "Qwen 4");
@@ -147,11 +160,12 @@ void run_synthetic_tests(double budget) {
         const uint64_t file_sz = 13000000000ULL;
         const ps5lm::ModelInfo m = ps5lm::read_model_header("Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf", hdr, file_sz);
         assert(m.ok && m.parsed_tensors);
+        assert(m.indexer_key_length == 128 && m.indexer_kpool == 4);
         assert(m.trunk_expert_bytes > 0 && m.resident_bytes > 0);
         const ps5lm::Plan p = ps5lm::plan_model(m, budget);
         assert(p.fits && p.strata_moe);
-        assert(p.moe_cache_gib >= 6.0);
-        assert(p.moe_cache_pct >= 65.0);
+        assert(p.moe_cache_gib >= 5.5);
+        assert(p.moe_cache_pct >= 55.0);
         assert(has_arg_pair(p.args, "-lm", "none"));
         assert(has_arg(p.args, "--disk-moe"));
         assert(has_arg(p.args, "--moe-cache-mib"));
@@ -171,6 +185,9 @@ void run_synthetic_tests(double budget) {
         m.n_layer = 40;
         m.n_head_kv = 2;
         m.key_length = m.value_length = 256;
+        m.indexer_key_length = 128;
+        m.indexer_kpool = 4;
+        m.state_bytes = 63ULL << 20;
         m.full_attn_every = 4;
         m.n_expert = 256;
         m.has_ple = true;
@@ -181,10 +198,38 @@ void run_synthetic_tests(double budget) {
         m.file_bytes = m.resident_bytes + m.trunk_expert_bytes;
         const ps5lm::Plan p = ps5lm::plan_model(m, budget);
         assert(p.fits && p.strata_moe);
-        assert(p.moe_cache_pct > 30.0 && p.moe_cache_pct < 42.0);
+        assert(p.moe_cache_pct > 25.0 && p.moe_cache_pct < 38.0);
         assert(has_arg(p.args, "--disk-moe"));
         assert(has_arg_pair(p.args, "--lazy-mode", "on"));
         assert(has_arg_pair(p.args, "--spec-type", "draft-mtp"));
+    }
+
+    // 4b. Real-hardware Qwen4-35B-A3B UD-IQ2_XS 32k regression (budget = 11.59 GiB).
+    {
+        ps5lm::ModelInfo m;
+        m.ok = true;
+        m.parsed_tensors = true;
+        m.file_name = "Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf";
+        m.name = "Qwen4-35B-A3B";
+        m.arch = "qwen4exp";
+        m.n_layer = 40;
+        m.n_head_kv = 2;
+        m.key_length = m.value_length = 256;
+        m.indexer_key_length = 128;
+        m.indexer_kpool = 4;
+        m.full_attn_every = 4;
+        m.n_expert = 256;
+        m.state_bytes = 63ULL << 20;
+        m.has_ple = true;
+        m.has_mtp = true;
+        m.split_count = 2;
+        m.resident_bytes = static_cast<uint64_t>(2.612 * 1073741824.0);
+        m.trunk_expert_bytes = static_cast<uint64_t>(9.484 * 1073741824.0);
+        m.file_bytes = m.resident_bytes + m.trunk_expert_bytes;
+        const ps5lm::Plan p = ps5lm::plan_model(m, 11.59, 32768);
+        assert(p.fits && p.strata_moe);
+        assert(p.kv_gib > 0.44 && p.kv_gib < 0.48);
+        assert(p.moe_cache_gib >= 6.2 && p.moe_cache_gib <= 6.8);
     }
 
     // 5. Qwen3.6-35B-A3B UD-IQ2_XXS (10.02 GiB -> resident, no --disk-moe).

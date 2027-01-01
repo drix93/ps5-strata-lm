@@ -260,20 +260,20 @@ jobs:
             build/release/ps5lm-strata-v*.zip.sha256
             probes/ioprobe/ioprobe.elf
 
-      - name: Publish rolling CI pre-release (v0.10.0-ci)
+      - name: Publish rolling CI pre-release (v0.10.1-ci)
         if: success()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          if gh release view v0.10.0-ci >/dev/null 2>&1; then
-            gh release delete v0.10.0-ci --cleanup-tag --yes
+          if gh release view v0.10.1-ci >/dev/null 2>&1; then
+            gh release delete v0.10.1-ci --cleanup-tag --yes
           fi
-          gh release create v0.10.0-ci \
+          gh release create v0.10.1-ci \
             build/release/ps5lm-strata-v*.zip \
             build/release/ps5lm-strata-v*.zip.sha256 \
             probes/ioprobe/ioprobe.elf \
             --prerelease \
             --target "${GITHUB_SHA}" \
-            --title "PS5LM Strata v0.10.0 (CI)" \
+            --title "PS5LM Strata v0.10.1 (CI)" \
             --notes "Automated CI build from commit ${GITHUB_SHA}."

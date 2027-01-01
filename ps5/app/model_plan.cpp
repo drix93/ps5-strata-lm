@@ -313,6 +313,8 @@ ModelInfo parse_model_info(Reader r, const std::string & path, uint64_t file_byt
     const uint64_t head_dim = n_head ? n_embd / n_head : 0;
     m.key_length      = (uint32_t) num("attention.key_length", head_dim);
     m.value_length    = (uint32_t) num("attention.value_length", head_dim);
+    m.indexer_key_length = (uint32_t) num("attention.indexer.key_length");
+    m.indexer_kpool      = (uint32_t) num("attention.compress_ratios");
     m.full_attn_every = (uint32_t) std::max<uint64_t>(1, num("full_attention_interval", 1));
     m.n_ctx_train     = (uint32_t) num("context_length");
     m.n_expert        = (uint32_t) num("expert_count");
@@ -438,7 +440,9 @@ ModelInfo read_model_header(const std::string & name, const std::string & head, 
 
 double kv_bytes_per_token(const ModelInfo & m, const std::string & type) {
     const double per_elem = type == "f16" ? 2.0 : type == "q8_0" ? 34.0 / 32 : 18.0 / 32;  // q4_0
-    return (double) m.n_kv_layers() * m.n_head_kv * (m.key_length + m.value_length) * per_elem;
+    const double attn_dim = (double) m.n_head_kv * (m.key_length + m.value_length);
+    const double idx_dim  = (double) m.indexer_key_length * (m.indexer_kpool > 0 ? 2.0 : 1.0);
+    return (double) m.n_kv_layers() * (attn_dim + idx_dim) * per_elem;
 }
 
 // Sampling as each model's authors recommend it. Settings the planner works
@@ -512,7 +516,7 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
     // Compute buffers and the CPU side (the title heap shares the pool), plus
     // one prompt checkpoint of the recurrent state. Calibrated on the console:
     // Qwen3.8-27B UD-Q2_K_XL at 64k with a q4_0 cache ran with 11.38 GiB free.
-    p.reserve_gib = 0.75 + p.state_gib + (m.mmproj.empty() ? 0.0 : 0.25);
+    p.reserve_gib = 0.75 + p.state_gib + (m.has_ple ? 0.05 : 0.0) + (m.mmproj.empty() ? 0.0 : 0.25);
 
     // Built-in MTP adds one attention draft layer sharing the same KV type.
     const double kv_layer_scale = (m.has_mtp && m.n_kv_layers() > 0)
@@ -555,7 +559,10 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
     // single-thread O_DIRECT pread into a pooled GDDR6 ClassLRU+CRF expert cache.
     if (!p.fits && m.n_expert >= 8 && m.trunk_expert_bytes > 0) {
         const double base_weights_gib = (m.resident_bytes + m.mmproj_bytes) / kGiB;
-        const double strata_reserve   = 1.00 + p.state_gib + (m.mmproj.empty() ? 0.0 : 0.25);
+        const double strata_reserve   = 1.65 + p.state_gib
+            + (m.has_mtp ? 0.25 : 0.0)
+            + (m.has_ple ? 0.05 : 0.0)
+            + (m.mmproj.empty() ? 0.0 : 0.25);
         const double trunk_exp_gib    = m.trunk_expert_bytes / kGiB;
         const double min_cache_gib    = std::min(trunk_exp_gib, 1.0);
 

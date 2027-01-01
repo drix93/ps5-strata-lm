@@ -29,6 +29,8 @@ struct ModelInfo {
     uint32_t    n_head_kv          = 0;
     uint32_t    key_length         = 0;   // per KV head
     uint32_t    value_length       = 0;
+    uint32_t    indexer_key_length = 0;   // QSA/DSA indexer key dim (0 if absent)
+    uint32_t    indexer_kpool      = 0;   // nonzero when indexer pools keys (stores raw | pooled = 2x)
     uint32_t    full_attn_every    = 1;   // 1: every layer is attention
     uint32_t    n_ctx_train        = 0;
     uint32_t    n_expert           = 0;   // 0: dense
