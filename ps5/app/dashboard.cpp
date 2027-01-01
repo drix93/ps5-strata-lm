@@ -39,7 +39,7 @@ const Color kCyan        = Color::rgb(0x4fe0ff);  // speed and the GPU
 const Color kLime        = Color::rgb(0xb8f26b);  // the CPU and the model
 const Color kAmber       = Color::rgb(0xffc24a);  // memory
 const Color kRose        = Color::rgb(0xff6f9c);  // GPU memory
-const Color kBrand       = Color::rgb(0x8288f0);  // PS5LM's periwinkle, and the context
+const Color kBrand       = Color::rgb(0x38d9a9);  // Strata emerald-teal, and the context
 const Color kHeat        = Color::rgb(0xff8a5c);  // temperatures
 
 constexpr float kMuted = 0.62f;
@@ -171,7 +171,7 @@ constexpr int          kMarketRows = 9;
 // ---- Settings: categories of rows, after the kit's "Control Room" ---------------
 
 enum class Setting : int { auto_load, default_model, ctx_cap, kv_type, sounds, tools, scratch_limit, clear_scratch, download_dir,
-                           debug_report, kernel_log };
+                           debug_report, kernel_log, io_probe };
 
 struct SettingRow {
     Setting      id;
@@ -182,7 +182,7 @@ struct SettingRow {
 struct SettingCategory {
     const char *     name;
     const char *     about;
-    SettingRow       rows[4];
+    SettingRow       rows[5];
     int              count;
 };
 
@@ -204,17 +204,21 @@ constexpr SettingCategory kCategories[] = {
       { { Setting::sounds, "Sounds", "Interface sounds on the TV." },
         { Setting::download_dir, "Download to", "Where Get models saves: internal storage, or PS5LM/models on an M.2 or USB drive." },
         { Setting::debug_report, "Debug report", "One file in debug/ for a bug report. It includes ShadowMountPlus's log, which lists mounted games." },
-        { Setting::kernel_log, "Kernel log in reports", "Collects klogsrv's log from launch. It names other apps and can show network addresses and account IDs." } },
-      4 },
+        { Setting::kernel_log, "Kernel log in reports", "Collects klogsrv's log from launch. It names other apps and can show network addresses and account IDs." },
+        { Setting::io_probe, "NVMe I/O probe", "Measures random 0.5-2 MiB read speed and saves /data/ps5-drive/ioprobe-results.txt." } },
+      5 },
+    { "Credits", "PS5LM Strata is built on open-source GPL-3.0 work by these authors.",
+      {},
+      0 },
 };
-constexpr int kCategoryCount = 4;
+constexpr int kCategoryCount = 5;
 
 constexpr uint32_t     kCtxSteps[] = { 4096, 8192, 16384, 32768, 65536, 131072 };
 constexpr const char * kKvSteps[] = { "auto", "f16", "q8_0", "q4_0" };
 
 constexpr float kRailX = 96.0f, kRailY = 236.0f, kRailW = 372.0f, kRailH = 72.0f, kRailPitch = 84.0f;
 constexpr Rect  kSettingsPanel{ 504.0f, 236.0f, 1320.0f, 692.0f };
-constexpr float kSetRowsY = kSettingsPanel.y + 112.0f, kSetRowH = 80.0f, kSetRowPitch = 92.0f;
+constexpr float kSetRowsY = kSettingsPanel.y + 112.0f, kSetRowH = 74.0f, kSetRowPitch = 84.0f;
 
 Rect rail_rect(int category) { return { kRailX, kRailY + category * kRailPitch, kRailW, kRailH }; }
 Rect setting_rect(int row) {
@@ -557,8 +561,12 @@ void Dashboard::update_settings(const hui::InputFrame & input, ui::Feedback & fe
             }
         }
         if (input.nav == Direction::right || input.is_pressed(Action::confirm)) {
-            in_rows_ = true;
-            feedback.play(hui::audio::Cue::select);
+            if (c.count > 0) {
+                in_rows_ = true;
+                feedback.play(hui::audio::Cue::select);
+            } else {
+                feedback.play(hui::audio::Cue::error, 1.0f, 0.0f, 0.6f);
+            }
         }
         return;
     }
@@ -572,12 +580,15 @@ void Dashboard::update_settings(const hui::InputFrame & input, ui::Feedback & fe
         }
     }
     const Setting id = c.rows[setting_row_].id;
-    if (id == Setting::clear_scratch || id == Setting::debug_report) {
+    if (id == Setting::clear_scratch || id == Setting::debug_report || id == Setting::io_probe) {
         if (input.is_pressed(Action::confirm) && id == Setting::debug_report && !settings_.debug_report_seen) {
             debug_confirm_ = true;  // what a report holds, once, before the first
             feedback.play(hui::audio::Cue::modal_open);
         } else if (input.is_pressed(Action::confirm)) {
-            request_ = { id == Setting::clear_scratch ? Request::clear_scratch : Request::debug_report, "" };
+            request_ = { id == Setting::clear_scratch ? Request::clear_scratch
+                         : id == Setting::io_probe    ? Request::io_probe
+                                                      : Request::debug_report,
+                         "" };
             feedback.play(hui::audio::Cue::saved);
         }
         if (input.is_pressed(Action::back)) {
@@ -1182,7 +1193,7 @@ void Dashboard::draw_header(gfx::DrawList & list) const {
     list.push_opacity(in);
     const float y = 124 - 10.0f * (1.0f - in);
     float       w = ui::text(list, fonts_.display, "PS5LM", kGridX - 3, y, 56, kInk);
-    w += ui::text(list, fonts_.display, " Plus", kGridX - 3 + w, y, 56, kBrand);
+    w += ui::text(list, fonts_.display, " Strata", kGridX - 3 + w, y, 56, kBrand);
     std::string sub = "v" PS5LM_VERSION "  \xC2\xB7  " + live_.address;
     ui::text(list, fonts_.regular, sub, kGridX + w + 24, y, 24, kInk.with_alpha(kMuted));
 
@@ -1416,7 +1427,7 @@ void Dashboard::draw_usage_details(gfx::DrawList & list, const Rect & panel) con
     const bool serving = L.state == ServerState::ready || L.state == ServerState::generating;
     char text[96];
     caps(list, f, "USAGE", panel.x + 56, panel.y + 60, 20, kCyan);
-    ui::text(list, f.regular, "What the console is doing for PS5LM Plus, over the last two minutes.", panel.x + 56,
+    ui::text(list, f.regular, "What the console is doing for PS5LM Strata, over the last two minutes.", panel.x + 56,
              panel.y + 96, 20, kInk.with_alpha(kMuted));
 
     const float x0 = panel.x + 56, colw = (panel.w - 112 - 48) * 0.5f, x1 = x0 + colw + 48;
@@ -1577,6 +1588,31 @@ void Dashboard::draw_settings(gfx::DrawList & list) const {
 
     caps(list, f, ui::upper(c.name), kSettingsPanel.x + 48, kSettingsPanel.y + 56, 18, kBrand);
     ui::text(list, f.regular, c.about, kSettingsPanel.x + 48, kSettingsPanel.y + 90, 22, kInk.with_alpha(kMuted));
+    if (c.count == 0) {
+        struct CreditLine {
+            const char * project;
+            const char * author;
+            const char * role;
+        };
+        static constexpr CreditLine kCredits[] = {
+            { "PS5LM Strata", "drix93", "Qwen4 / Engram / MTP & NVMe streaming fork" },
+            { "PS5LM-Plus", "abhi245y", "Native PS5 GPU title, dashboard, planner & model store" },
+            { "PS5LM", "Mert Cobanov", "Original PS5 llama.cpp port & console research" },
+            { "PS5_Vulkan & PS5_Mesa", "Mihawk-99", "RADV Vulkan 1.4 port & native title tooling" },
+            { "ps5-opengl & ps5-homebrew-ui", "BlackBearRevived", "OpenGL 4.6 runtime & Pulse dashboard UI kit" },
+            { "Core ecosystem", "ggml-org / Tornblom / Marice", "llama.cpp, ps5-payload-dev SDK & ps5-exporter" },
+        };
+        for (int i = 0; i < 6; ++i) {
+            const float y = kSetRowsY + 14.0f + i * 76.0f;
+            const Rect card{ kSettingsPanel.x + 28, y, kSettingsPanel.w - 56, 64 };
+            list.rounded_rect(card, 14, kInk.with_alpha(0.035f));
+            ui::text(list, f.semibold, kCredits[i].project, card.x + 24, card.y + 28, 22, kBrand);
+            ui::text(list, f.regular, kCredits[i].author, card.x + card.w - 24, card.y + 28, 20,
+                     kInk.with_alpha(0.86f), gfx::Align::right);
+            ui::text(list, f.regular, kCredits[i].role, card.x + 24, card.y + 52, 18,
+                     kInk.with_alpha(kMuted));
+        }
+    }
     for (int i = 0; i < c.count; ++i) {
         const Rect r = setting_rect(i);
         const bool focused = in_rows_ && i == setting_row_;
@@ -1601,11 +1637,13 @@ void Dashboard::draw_settings(gfx::DrawList & list) const {
             list.rounded_rect(thumb, 17, on ? kPanelBottom : kInk);
             ui::text(list, f.regular, on ? "On" : "Off", pill.x - 20, row.cy() + 8, 24,
                      kInk.with_alpha(focused ? 0.95f : 0.66f), gfx::Align::right);
-        } else if (sr.id == Setting::clear_scratch || sr.id == Setting::debug_report) {
-            // An action row: what it would delete, or the last report, and a chevron.
+        } else if (sr.id == Setting::clear_scratch || sr.id == Setting::debug_report || sr.id == Setting::io_probe) {
+            // An action row: what it would delete, the last report/probe, and a chevron.
             char t[48];
             std::snprintf(t, sizeof(t), "%.2f GiB in the folder", live_.scratch_gib);
-            const std::string v = sr.id == Setting::clear_scratch ? std::string(t) : debug_note_;
+            const std::string v = sr.id == Setting::clear_scratch ? std::string(t)
+                                  : sr.id == Setting::io_probe    ? io_probe_note_
+                                                                  : debug_note_;
             ui::text(list, f.regular, f.regular.font->fit(v, 24, 620), right - 34, row.cy() + 8, 24,
                      kInk.with_alpha(focused ? 0.8f : 0.55f), gfx::Align::right);
             const Color ink = focused ? (sr.id == Setting::clear_scratch ? kRose : kCyan) : kInk.with_alpha(0.6f);
@@ -1635,7 +1673,10 @@ void Dashboard::draw_settings(gfx::DrawList & list) const {
     // The focused row's help under a hairline at the foot of the panel.
     const float foot = kSettingsPanel.y + kSettingsPanel.h - 84;
     list.rounded_rect({ kSettingsPanel.x + 24, foot, kSettingsPanel.w - 48, 1.5f }, 0, kInk.with_alpha(0.1f));
-    const char * help = in_rows_ ? c.rows[setting_row_].help : "Changes are saved at once, to /data/PS5LM/settings.json.";
+    const char * help = c.count == 0
+                            ? "Licensed under GPL-3.0-or-later  \xC2\xB7  github.com/drix93/ps5-strata-lm"
+                            : in_rows_ ? c.rows[setting_row_].help
+                                       : "Changes are saved at once, to /data/PS5LM/settings.json.";
     ui::text(list, f.regular, help, kSettingsPanel.x + 48, foot + 50, 22, kInk.with_alpha(kMuted * in));
 }
 
@@ -2157,14 +2198,14 @@ void Dashboard::draw_storage(gfx::DrawList & list) const {
     draw_panel(list, d, 28, 1.0f, kAmber);
     const float x = d.x + 56, w = d.w - 112;
     caps(list, f, "STORAGE", x, d.y + 64, 17, kAmber);
-    ui::text(list, f.semibold, "PS5LM Plus cannot reach this console's storage", x, d.y + 112, 34, kInk);
+    ui::text(list, f.semibold, "PS5LM Strata cannot reach this console's storage", x, d.y + 112, 34, kInk);
     const std::string why = "Nothing on this console opened /data to the app" +
                             (storage_firmware_.empty() ? std::string() : " (firmware " + storage_firmware_ + ")") +
                             ". Choose how to go on.";
     ui::text(list, f.regular, why, x, d.y + 150, 21, kInk.with_alpha(kMuted));
     const std::string tid = storage_title_;
     const std::string options[2][4] = {
-        { "Get full storage, then open PS5LM Plus again",
+        { "Get full storage, then open PS5LM Strata again",
           "Full access: internal storage, USB and M.2 drives, and downloads to any of them.",
           "ShadowMountPlus v1.7-beta5fix1 opens /data and USB to homebrew itself: update an older one.",
           "Or with OnionHEN, add " + tid + " to app_jailbreak.exact_title_ids in /data/OnionHEN/config.ini." },

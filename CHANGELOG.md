@@ -8,14 +8,24 @@ v0.1.x are the original PS5LM payload releases by Mert Cobanov.
 ## [0.9.0]
 
 ### Changed
+- Rebranded to **PS5LM Strata** (`PPSA99582`, emerald-teal Strata icon & 4K background) with an
+  in-app **Settings > Credits** panel and full GPL-3.0 attribution to PS5LM-Plus (`abhi245y`),
+  PS5LM (`Mert Cobanov`), PS5_Vulkan/PS5_Mesa (`Mihawk-99`), ps5-opengl/ps5-homebrew-ui
+  (`BlackBearRevived`), `llama.cpp`, `ps5-payload-dev` SDK, and `ps5-exporter`.
 - Upgraded `third_party/llama.cpp` to `7258196bf` (b13023) with all 5 PS5 patches rebased.
 - Migrated `ps5-homebrew-ui` submodule and `ps5-opengl` SDK references to `BlackBearRevived`.
 - Updated `model_plan` for Qwen4 (`qwen4exp`), lazy SSD Engram streaming (`-lm mmap --lazy-mode on`),
   and built-in MTP speculative decoding (`--spec-type draft-mtp`) on models carrying `nextn_predict_layers`.
+- Scoped `PROVIDE_HIDDEN` weak-symbol nulling to weak-undefined RADV symbols not exported by any
+  SDK stub or runtime archive, fixing the startup `SIGSEGV` caused by zeroed `pthread_mutexattr_*`.
 
 ### Added
+- **Settings > App > NVMe I/O probe** (also triggerable via `/data/ps5-drive/run-ioprobe`): runs the
+  random 0.5–2 MiB `pread` benchmark directly inside the title and mirrors results to
+  `/data/ps5-drive/ioprobe-results.txt` and `/data/PS5LM/ioprobe-results.txt`.
+- Model library also scans `/data/ps5-drive` and `/data/ps5-drive/models`.
 - Cached Ubuntu 24.04 GitHub Actions workflow (`.github/workflows/build-ps5.yml`) building both
-  `ps5lm-plus-v0.9.0.zip` and `ioprobe.elf`.
+  `ps5lm-strata-v0.9.0.zip` and `ioprobe.elf`, published to the `v0.9.0-ci` pre-release.
 
 ## [Unreleased]
 

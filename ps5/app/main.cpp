@@ -128,8 +128,9 @@ void set_dir(const std::string & dir) {
     kModels   = dir + "/models";
     // /app0/models is the title's own folder (/data/homebrew/<title>/models
     // over FTP): a sandboxed title reads it without any HEN.
-    kModelDirs = { kModels, "/app0/models", "/mnt/ext0/PS5LM/models", "/mnt/usb0/PS5LM/models",
-                   "/mnt/usb1/PS5LM/models", "/mnt/usb0", "/mnt/usb1" };
+    kModelDirs = { kModels, "/data/ps5-drive/models", "/data/ps5-drive", "/app0/models",
+                   "/mnt/ext0/PS5LM/models", "/mnt/usb0/PS5LM/models", "/mnt/usb1/PS5LM/models",
+                   "/mnt/usb0", "/mnt/usb1" };
     if (kModels != kStorageModels) {
         kModelDirs.push_back(kStorageModels);  // downloaded there before the HEN opened /data
     }
@@ -439,7 +440,8 @@ std::string write_debug_report(const Live & live, const std::string & data, bool
         return {};
     }
     const auto section = [&](const char * name) { out << "\n===== " << name << " =====\n"; };
-    out << "PS5LM Plus debug report, " << stamp << "\n"
+    out << "PS5LM Strata debug report, " << stamp << "\n"
+        << "(Fork of PS5LM-Plus by abhi245y and PS5LM by Mert Cobanov, GPL-3.0-or-later)\n"
         << "\nBefore sharing it: it holds the app's logs and settings, the models and drives it sees, the end of\n"
            "ShadowMountPlus's log (which lists the games and images it mounts), OnionHEN's app allowlist, and\n"
            "with Settings > App > Kernel log in reports on, the kernel log (other apps and services, and it\n"
@@ -808,7 +810,7 @@ struct Models {
         pthread_attr_setstacksize(&attr, 16u << 20);  // the console's default stack is small
         pthread_create(&server, &attr, run_server, nullptr);
         server_started = true;
-        notify("PS5LM Plus: loading the model onto the GPU");
+        notify("PS5LM Strata: loading the model onto the GPU");
     }
 
     void stop() {
@@ -847,41 +849,262 @@ bool load_font(hui::gfx::Renderer & renderer, const char * name, hui::gfx::Font 
 
 }  // namespace
 
-namespace ps5lm {
+// ---- In-app NVMe I/O probe (Settings > App > NVMe I/O probe) ----------------
+// Runs the same random 0.5 / 1 / 2 MiB pread benchmark as probes/ioprobe, right
+// inside the title so it works without a payload manager CLI and measures real
+// title-budget Zen 2 NVMe speed. Mirrors results to /data/ps5-drive/ioprobe-results.txt.
+std::atomic<bool> g_ioprobe_running{ false };
+std::mutex        g_ioprobe_mutex;
+std::string       g_ioprobe_note = "Press Cross to run";
 
-__attribute__((noinline, visibility("hidden"))) void boot_trace(const char * msg) {
-    static bool opened = false;
-    const int   flags  = O_WRONLY | O_CREAT | (opened ? O_APPEND : O_TRUNC) | O_SYNC;
-    const int   fd     = open("/data/ps5-drive/boot-trace.log", flags, 0666);
-    if (fd < 0) {
-        return;
-    }
-    opened = true;
-    if (msg != nullptr) {
-        (void) write(fd, msg, std::strlen(msg));
-    }
-    (void) write(fd, "\n", 1);
-    (void) fsync(fd);
-    close(fd);
+void set_ioprobe_note(const std::string & s) {
+    std::lock_guard<std::mutex> lock(g_ioprobe_mutex);
+    g_ioprobe_note = s;
 }
 
-}  // namespace ps5lm
+std::string get_ioprobe_note() {
+    std::lock_guard<std::mutex> lock(g_ioprobe_mutex);
+    return g_ioprobe_note;
+}
 
-__attribute__((constructor(101))) static void ps5lm_boot_ctor() {
-    ps5lm::boot_trace("boot-trace: v0.9.0-diag ctor_101");
+void ioprobe_find_largest(const char * dir_path, uint64_t min_bytes, std::string & best_path, uint64_t & best_size) {
+    DIR * dir = opendir(dir_path);
+    if (!dir) {
+        return;
+    }
+    struct dirent * ent;
+    while ((ent = readdir(dir)) != nullptr) {
+        if (std::strcmp(ent->d_name, ".") == 0 || std::strcmp(ent->d_name, "..") == 0) {
+            continue;
+        }
+        const std::string cand = std::string(dir_path) + "/" + ent->d_name;
+        struct stat st = {};
+        if (stat(cand.c_str(), &st) == 0 && S_ISREG(st.st_mode) && (uint64_t) st.st_size >= min_bytes &&
+            (uint64_t) st.st_size > best_size) {
+            best_path = cand;
+            best_size = (uint64_t) st.st_size;
+        }
+    }
+    closedir(dir);
+}
+
+void probe_nvme_read(std::string fallback_dir) {
+    constexpr uint64_t kMiB   = 1024ULL * 1024ULL;
+    constexpr uint64_t kTotal = 512ULL * kMiB;
+    constexpr uint64_t kTmpSz = 3ULL * kTotal;  // 1.5 GiB
+    const char *       kDriveResults = "/data/ps5-drive/ioprobe-results.txt";
+    const std::string  kLocalResults = fallback_dir + "/ioprobe-results.txt";
+    const char *       kTmpPath      = "/data/ioprobe-tmp.bin";
+
+    struct Guard {
+        ~Guard() { g_ioprobe_running.store(false); }
+    } guard;
+
+    FILE * f_drive = std::fopen(kDriveResults, "w");
+    FILE * f_local = std::fopen(kLocalResults.c_str(), "w");
+    auto emit = [&](const std::string & line) {
+        std::printf("ps5lm-app: ioprobe: %s\n", line.c_str());
+        if (f_drive) {
+            std::fputs(line.c_str(), f_drive);
+            std::fputc('\n', f_drive);
+            std::fflush(f_drive);
+            fsync(fileno(f_drive));
+        }
+        if (f_local) {
+            std::fputs(line.c_str(), f_local);
+            std::fputc('\n', f_local);
+            std::fflush(f_local);
+            fsync(fileno(f_local));
+        }
+    };
+
+    set_ioprobe_note("Running NVMe I/O probe...");
+    notify("PS5LM Strata: NVMe I/O probe started (~20-40 s)");
+
+    std::string target_path;
+    uint64_t    target_size = 0;
+    bool        created_tmp = false;
+
+    ioprobe_find_largest("/data/PS5LM/models", 2ULL * kTotal, target_path, target_size);
+    ioprobe_find_largest("/data/ps5-drive/models", 2ULL * kTotal, target_path, target_size);
+    ioprobe_find_largest("/data/ps5-drive", 2ULL * kTotal, target_path, target_size);
+
+    if (target_path.empty()) {
+        emit("no >= 1 GiB file found; creating temporary 1.50 GiB /data/ioprobe-tmp.bin");
+        constexpr size_t kChunk = 8ULL * kMiB;
+        std::vector<uint8_t> buf(kChunk);
+        uint32_t x = 0x9e3779b9u;
+        for (size_t i = 0; i < kChunk; i += 4) {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            std::memcpy(buf.data() + i, &x, 4);
+        }
+        const int fd = open(kTmpPath, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (fd < 0) {
+            emit(std::string("open(/data/ioprobe-tmp.bin) failed: ") + std::strerror(errno));
+            set_ioprobe_note("Failed: cannot create temp file");
+            if (f_drive) std::fclose(f_drive);
+            if (f_local) std::fclose(f_local);
+            return;
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        bool ok = true;
+        for (uint64_t written = 0; ok && written < kTmpSz; written += kChunk) {
+            const size_t todo = (size_t) std::min<uint64_t>(kChunk, kTmpSz - written);
+            for (size_t off = 0; off < todo;) {
+                const ssize_t w = write(fd, buf.data() + off, todo - off);
+                if (w <= 0) {
+                    ok = false;
+                    break;
+                }
+                off += (size_t) w;
+            }
+        }
+        if (ok) {
+            (void) fsync(fd);
+        }
+        close(fd);
+        if (!ok) {
+            unlink(kTmpPath);
+            emit(std::string("write(/data/ioprobe-tmp.bin) failed: ") + std::strerror(errno));
+            set_ioprobe_note("Failed: temp write error");
+            if (f_drive) std::fclose(f_drive);
+            if (f_local) std::fclose(f_local);
+            return;
+        }
+        const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        char msg[160];
+        std::snprintf(msg, sizeof(msg), "created temp 1.50 GiB %s (%.0f MB/s write)", kTmpPath,
+                      dt > 0 ? kTmpSz / dt / 1e6 : 0.0);
+        emit(msg);
+        target_path = kTmpPath;
+        target_size = kTmpSz;
+        created_tmp = true;
+    }
+
+    {
+        char hdr[320];
+        std::snprintf(hdr, sizeof(hdr), "PS5LM Strata ioprobe: %s, %.2f GiB", target_path.c_str(),
+                      target_size / (double) (1024ULL * kMiB));
+        emit(hdr);
+    }
+
+    struct IoJob {
+        int      fd;
+        off_t    file_len;
+        size_t   chunk;
+        size_t   reads;
+        unsigned seed;
+        bool     seq;
+        int      failed;
+    };
+    auto reader = [](void * arg) -> void * {
+        IoJob * j = (IoJob *) arg;
+        void *  buf = nullptr;
+        if (posix_memalign(&buf, 4096, j->chunk) != 0) {
+            j->failed = 1;
+            return nullptr;
+        }
+        const off_t span = (j->file_len - (off_t) j->chunk) / 4096;
+        for (size_t i = 0; i < j->reads; ++i) {
+            const off_t off = j->seq ? (off_t) (i * j->chunk) : (off_t) (rand_r(&j->seed) % span) * 4096;
+            if (pread(j->fd, buf, j->chunk, off) != (ssize_t) j->chunk) {
+                j->failed = 1;
+                break;
+            }
+        }
+        free(buf);
+        return nullptr;
+    };
+
+    double direct_1m_x4 = 0.0;
+    double buf_1m_x4 = 0.0;
+    static const size_t chunks[] = { kMiB / 2, kMiB, 2ULL * kMiB };
+    static const int    threads_list[] = { 1, 4, 8 };
+
+    auto run_case = [&](int direct, bool seq, size_t chunk, int nth) {
+        pthread_t th[8];
+        IoJob     jobs[8];
+        int       fds[8];
+        for (int i = 0; i < nth; ++i) {
+            fds[i] = open(target_path.c_str(), O_RDONLY | (direct ? O_DIRECT : 0));
+            if (fds[i] < 0) {
+                char msg[128];
+                std::snprintf(msg, sizeof(msg), "%-8s open failed: %s", direct ? "direct" : "buffered",
+                              std::strerror(errno));
+                emit(msg);
+                for (int k = 0; k < i; ++k) {
+                    close(fds[k]);
+                }
+                return;
+            }
+            jobs[i] = { fds[i], (off_t) target_size, chunk, kTotal / chunk / (size_t) nth,
+                        12345u + (unsigned) i * 7919u, seq, 0 };
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < nth; ++i) {
+            pthread_create(&th[i], nullptr, reader, &jobs[i]);
+        }
+        int failed = 0;
+        for (int i = 0; i < nth; ++i) {
+            pthread_join(th[i], nullptr);
+            failed |= jobs[i].failed;
+            close(fds[i]);
+        }
+        const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        const double mbps = dt > 0 ? kTotal / dt / 1e6 : 0.0;
+        if (!seq && chunk == kMiB && nth == 4) {
+            if (direct) {
+                direct_1m_x4 = mbps;
+            } else {
+                buf_1m_x4 = mbps;
+            }
+        }
+        char line[160];
+        std::snprintf(line, sizeof(line), "%-8s %-10s %4zu KiB x %d threads: %7.0f MB/s%s",
+                      direct ? "direct" : "buffered", seq ? "sequential" : "random",
+                      chunk / 1024, nth, mbps, failed ? " (a read failed)" : "");
+        emit(line);
+    };
+
+    for (int direct = 1; direct >= 0; --direct) {
+        run_case(direct, true, 8ULL * kMiB, 1);
+        for (size_t c = 0; c < 3; ++c) {
+            for (size_t t = 0; t < 3; ++t) {
+                run_case(direct, false, chunks[c], threads_list[t]);
+            }
+        }
+    }
+
+    if (created_tmp) {
+        if (unlink(kTmpPath) == 0) {
+            emit("removed temporary file /data/ioprobe-tmp.bin");
+        }
+    }
+    emit("done");
+    if (f_drive) std::fclose(f_drive);
+    if (f_local) std::fclose(f_local);
+
+    char note[128];
+    std::snprintf(note, sizeof(note), "Direct 1M x4: %.0f MB/s | Buf: %.0f MB/s", direct_1m_x4, buf_1m_x4);
+    set_ioprobe_note(note);
+    char toast[192];
+    std::snprintf(toast, sizeof(toast), "PS5LM Strata: I/O probe done (%.0f / %.0f MB/s). Saved ioprobe-results.txt",
+                  direct_1m_x4, buf_1m_x4);
+    notify(toast);
+}
+
+void start_ioprobe_if_idle(const std::string & dir) {
+    if (!g_ioprobe_running.exchange(true)) {
+        std::thread(probe_nvme_read, dir).detach();
+    }
 }
 
 int main(int, char **) {
-    ps5lm::boot_trace("main: entry");
     // /data first: the log, the settings and the model to load live there.
     const std::string data = open_data();
     set_dir(data.rfind("closed", 0) == 0 ? "/download0/PS5LM" : "/data/PS5LM");
-    {
-        char buf[256];
-        std::snprintf(buf, sizeof(buf), "build: v0.9.0-diag boot_trace=%#llx data=%s kDir=%s",
-                      (unsigned long long) (uintptr_t) (void *) &ps5lm::boot_trace, data.c_str(), kDir.c_str());
-        ps5lm::boot_trace(buf);
-    }
     mkdir(kDir.c_str(), 0777);
     mkdir(kModels.c_str(), 0777);
     // stdout and stderr to a file the PC can fetch over FTP.
@@ -891,8 +1114,7 @@ int main(int, char **) {
     if (std::freopen(kLog.c_str(), "a", stderr) != nullptr) {
         setvbuf(stderr, nullptr, _IONBF, 0);
     }
-    std::printf("ps5lm-app: version " PS5LM_VERSION "\n");
-    ps5lm::boot_trace("main: before mem_info");
+    std::printf("ps5lm-app: PS5LM Strata version " PS5LM_VERSION "\n");
     {
         // What the title was given: param.json's kernel block sets the
         // flexible part.
@@ -902,7 +1124,6 @@ int main(int, char **) {
         std::printf("ps5lm-app: direct memory %.2f GiB, flexible %.2f GiB configured, %.2f GiB free\n",
                     sceKernelGetDirectMemorySize() / 1073741824.0, flex_cfg / 1073741824.0, flex_free / 1073741824.0);
     }
-    ps5lm::boot_trace("main: before fw_info");
     {
         ps5_kernel_sw_version sw = {};
         sw.size = sizeof(sw);
@@ -921,47 +1142,26 @@ int main(int, char **) {
     std::printf("ps5lm-app: start\n");
 
     // The screen first: it takes from the same memory as the model.
-    ps5lm::boot_trace("main: before display.open");
     Display display;
     if (!display.open(1920, 1080)) {
-        ps5lm::boot_trace("main: display.open failed");
         std::printf("ps5lm-app: no display\n");
-    } else {
-        ps5lm::boot_trace("main: display.open succeeded");
     }
-    ps5lm::boot_trace("main: before renderer.init");
     hui::gfx::Renderer renderer;
-    const bool r_ok = renderer.init();
-    ps5lm::boot_trace(r_ok ? "main: renderer.init ok" : "main: renderer.init failed");
     hui::gfx::Font regular, semibold, headline, mono;
     hui::ui::Fonts fonts;
-    ps5lm::boot_trace("main: before load_fonts");
-    const bool ui_ok = r_ok && load_font(renderer, "inter-regular.huifont", &regular, &fonts.regular) &&
+    const bool ui_ok = renderer.init() && load_font(renderer, "inter-regular.huifont", &regular, &fonts.regular) &&
                        load_font(renderer, "inter-semibold.huifont", &semibold, &fonts.semibold) &&
                        load_font(renderer, "montserrat-medium.huifont", &headline, &fonts.display) &&
                        load_font(renderer, "dejavu-sans-mono.huifont", &mono, &fonts.mono);
     fonts.pixel = fonts.mono;
     fonts.hand = fonts.regular;
-    ps5lm::boot_trace(ui_ok ? "main: load_fonts ok" : "main: load_fonts failed");
     std::printf("ps5lm-app: dashboard %s\n", ui_ok ? "ready" : "failed");
 
     Models models;
-    ps5lm::boot_trace("main: before ggml_backend_dev_count");
-    const size_t dev_count = ggml_backend_dev_count();
-    {
-        char buf[96];
-        std::snprintf(buf, sizeof(buf), "main: ggml_backend_dev_count=%zu", dev_count);
-        ps5lm::boot_trace(buf);
-    }
-    for (size_t i = 0; i < dev_count; i++) {
+    for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
         ggml_backend_dev_t dev = ggml_backend_dev_get(i);
         size_t free = 0, total = 0;
         ggml_backend_dev_memory(dev, &free, &total);
-        {
-            char buf[256];
-            std::snprintf(buf, sizeof(buf), "main: dev[%zu] %s", i, ggml_backend_dev_name(dev));
-            ps5lm::boot_trace(buf);
-        }
         std::printf("ps5lm-app: device %zu %s (%s): %.2f / %.2f GiB free\n", i, ggml_backend_dev_name(dev),
                     ggml_backend_dev_description(dev), free / 1073741824.0, total / 1073741824.0);
         // The PS5 is an APU: ggml calls its GPU integrated.
@@ -971,7 +1171,6 @@ int main(int, char **) {
         }
     }
 
-    ps5lm::boot_trace("main: before load_settings");
     models.settings = load_settings(kSettings.c_str());
     g_klog.enable(models.settings.kernel_log);
     const bool sandboxed = kDir != "/data/PS5LM";
@@ -981,10 +1180,8 @@ int main(int, char **) {
             models.settings.download_dir = kModels;  // the only place a sandboxed title can write
         }
     }
-    ps5lm::boot_trace("main: before stats.start");
     StatsCollector stats;
     stats.start(kPort);
-    ps5lm::boot_trace("main: before models.scan");
     models.scan(stats);
 
     // Which model: app-args.txt verbatim, else model.txt, which the library
@@ -1025,27 +1222,23 @@ int main(int, char **) {
     } else {
         stats.set_state(ServerState::no_model);
         if (models.rows.empty()) {
-            notify("PS5LM Plus: no models; copy a .gguf to /data/PS5LM/models or PS5LM/models on a USB drive");
+            notify("PS5LM Strata: no models; copy a .gguf to /data/PS5LM/models, /data/ps5-drive, or USB");
         }
     }
 
     // Input and sound, as ps5-homebrew-ui's own app does.
-    ps5lm::boot_trace("main: before pad.open");
     hui::ps5::Pad pad;
     pad.open();
     hui::InputTracker tracker;
     hui::audio::Mixer mixer;
-    ps5lm::boot_trace("main: before audio_out.start");
     hui::ps5::AudioOut audio_out;
     audio_out.start(mixer);
     hui::audio::SoundBank sounds;
     sounds.load(std::string(kAssets) + "/audio/sfx");
 
-    ps5lm::boot_trace("main: before Dashboard/Market");
     Dashboard dash(fonts);
     Market    market;
     market.start(models.budget_gib);
-    ps5lm::boot_trace("main: entering main loop");
     int  saved_seen = 0;  // downloads finished, as last seen
     dash.set_settings(models.settings);
     if (sandboxed && read_lines(kStorageChoice).empty()) {
@@ -1083,15 +1276,18 @@ int main(int, char **) {
         Live live = stats.snapshot();
         if (g_server_rc >= 0 && live.state != ServerState::failed && live.state != ServerState::no_model) {
             stats.set_state(ServerState::failed);
-            notify("PS5LM Plus: the server stopped, see /data/PS5LM/llama.log");
+            notify("PS5LM Strata: the server stopped, see /data/PS5LM/llama.log");
         }
         const bool serving = live.state == ServerState::ready || live.state == ServerState::generating;
         if (serving && !was_serving) {
-            notify("PS5LM Plus: ready, chat in a browser on this network");
+            notify("PS5LM Strata: ready, chat in a browser on this network");
         }
         was_serving = serving;
         if (n % 30 == 0) {
             models.publish(stats);
+        }
+        if (n % 15 == 0) {
+            dash.set_io_probe_note(get_ioprobe_note());
         }
         dash.set_live(live);
         if (!library_shown && !live.models.empty()) {
@@ -1152,7 +1348,7 @@ int main(int, char **) {
             const bool over = gib > models.settings.scratch_limit_gib;
             if (over && !scratch_warned) {
                 char text[128];
-                std::snprintf(text, sizeof(text), "PS5LM Plus: the chat's scratch folder holds %.1f GiB; clear it in Settings", gib);
+                std::snprintf(text, sizeof(text), "PS5LM Strata: the chat's scratch folder holds %.1f GiB; clear it in Settings", gib);
                 notify(text);
                 std::printf("ps5lm-app: %s\n", text + 7);
             }
@@ -1164,7 +1360,7 @@ int main(int, char **) {
             if (mv.saved != saved_seen) {
                 saved_seen = mv.saved;
                 models.rescan(stats, false);
-                notify(("PS5LM Plus: " + mv.note).c_str());
+                notify(("PS5LM Strata: " + mv.note).c_str());
             }
             dash.set_market(std::move(mv));
         }
@@ -1240,11 +1436,17 @@ int main(int, char **) {
                 std::filesystem::remove_all(e.path(), ec);
             }
             stats.set_scratch(folder_bytes(kScratch.c_str()) / 1073741824.0);
-            notify("PS5LM Plus: scratch folder cleared");
+            notify("PS5LM Strata: scratch folder cleared");
             std::printf("ps5lm-app: scratch folder cleared\n");
+        }
+        if (req.kind == Dashboard::Request::io_probe) {
+            start_ioprobe_if_idle(kDir);
         }
         // The same requests from the PC (scripts/ps5lm-app.sh load|unload).
         if (n % 60 == 30 && req.kind == Dashboard::Request::none) {
+            if (unlink("/data/ps5-drive/run-ioprobe") == 0) {
+                start_ioprobe_if_idle(kDir);
+            }
             if (std::string p = take_request_file((kDir + "/load").c_str()); !p.empty()) {
                 req = { Dashboard::Request::load, p };
             } else if (!take_request_file((kDir + "/unload").c_str()).empty()) {
@@ -1271,8 +1473,8 @@ int main(int, char **) {
                                         : p;
             dash.set_debug_note(p.empty() ? "Could not save it" : "Saved " + p.substr(p.find_last_of('/') + 1));
             const bool klog = models.settings.kernel_log;
-            notify(p.empty() ? "PS5LM Plus: the debug report could not be saved"
-                             : ("PS5LM Plus: debug report saved" + std::string(klog ? ", with the kernel log" : "") +
+            notify(p.empty() ? "PS5LM Strata: the debug report could not be saved"
+                             : ("PS5LM Strata: debug report saved" + std::string(klog ? ", with the kernel log" : "") +
                                 ". Over FTP: " + ftp).c_str());
             std::printf("ps5lm-app: debug report %s\n", p.empty() ? "failed" : ftp.c_str());
         }

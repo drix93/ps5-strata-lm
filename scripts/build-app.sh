@@ -299,10 +299,22 @@ rm -rf -- "$app"
 mkdir -p "$app/sce_sys" "$app/sce_module"
 "$tool" self --sign --in "$out/eboot.elf" --out "$app/eboot.bin" --magic 0x1D3D154F
 cp "$param" "$app/sce_sys/param.json"
-# The home screen backgrounds (3840x2160 BC7 DDS) are made from the SVG in
-# ps5/app/sce_sys/source by PS5_Vulkan's asset tools, and only when it changes.
-if [ ! -f "$sce_sys/pic0.dds" ] || [ "$sce_sys/source/background.svg" -nt "$sce_sys/pic0.dds" ]; then
+# The home screen icon and backgrounds (512x512 PNG, 3840x2160 BC7 DDS) are
+# made from the SVGs in ps5/app/sce_sys/source by PS5_Vulkan's asset tools.
+if [ ! -f "$sce_sys/pic0.dds" ] || [ "$sce_sys/source/background.svg" -nt "$sce_sys/pic0.dds" ] || \
+   [ "$sce_sys/source/icon.svg" -nt "$sce_sys/icon0.png" ]; then
     mkdir -p "$out/assets"
+    icon_src="$sce_sys/icon0.png"
+    if [ -f "$sce_sys/source/icon.svg" ]; then
+        if command -v rsvg-convert >/dev/null 2>&1; then
+            rsvg-convert -w 512 -h 512 "$sce_sys/source/icon.svg" -o "$out/assets/icon-src.png"
+        else
+            MAGICK_BIN=$(command -v magick || command -v convert || true)
+            [ -n "$MAGICK_BIN" ] || { echo "build-app: missing rsvg-convert/magick/convert" >&2; exit 2; }
+            "$MAGICK_BIN" "$sce_sys/source/icon.svg" "$out/assets/icon-src.png"
+        fi
+        icon_src="$out/assets/icon-src.png"
+    fi
     if command -v rsvg-convert >/dev/null 2>&1; then
         rsvg-convert -w 3840 -h 2160 "$sce_sys/source/background.svg" -o "$out/assets/background.png"
     else
@@ -311,9 +323,9 @@ if [ ! -f "$sce_sys/pic0.dds" ] || [ "$sce_sys/source/background.svg" -nt "$sce_
         "$MAGICK_BIN" "$sce_sys/source/background.svg" "$out/assets/background.png"
     fi
     (cd "$vk" && bash tools/setup-asset-dependencies.sh > /dev/null &&
-        bash tools/prepare-assets.sh --icon "$sce_sys/icon0.png" --background "$out/assets/background.png" \
+        bash tools/prepare-assets.sh --icon "$icon_src" --background "$out/assets/background.png" \
             --output-directory "$out/assets" > /dev/null)
-    cp "$out/assets/pic0.dds" "$out/assets/pic1.dds" "$sce_sys/"
+    cp "$out/assets/icon0.png" "$out/assets/pic0.dds" "$out/assets/pic1.dds" "$sce_sys/"
 fi
 cp "$sce_sys/icon0.png" "$sce_sys/pic0.dds" "$sce_sys/pic1.dds" "$app/sce_sys/"
 cp "$vk/runtime/libc.prx" "$app/sce_module/libc.prx"

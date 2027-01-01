@@ -1,10 +1,17 @@
-<p align="center"><img src="docs/media/app/icon.png" width="128" alt="PS5LM Plus app icon"></p>
+<p align="center"><img src="docs/media/app/icon.png" width="128" alt="PS5LM Strata app icon"></p>
 
-# PS5LM Plus
+# PS5LM Strata
 
-**llama.cpp on a jailbroken PlayStation 5, on its GPU.** A native app that runs GGUF language models on the console itself, with a dashboard on the TV, a model store, and a chat and OpenAI-compatible API for every device on your network.
+**Strata-style Qwen4 / Engram / MTP inference on a jailbroken PlayStation 5, on its GPU.** A native app (`PPSA99582`) built on `llama.cpp` (`b13023`) with Vulkan/RADV, a TV dashboard, an in-app NVMe I/O probe, a model store, and a chat and OpenAI-compatible API on your network.
 
-> PS5LM Plus started as a fork of **PS5LM** by **[Mert Cobanov](https://github.com/cobanov)** ([cobanov/PS5LM](https://github.com/cobanov/PS5LM)): the llama.cpp port to the PS5, the payload and the early research come from there, and the project stays GPL-3.0 like the original. Since then it has grown separately around the native GPU app. The original payload's README is kept in [docs/PAYLOAD.md](docs/PAYLOAD.md).
+> **Credits & Upstream Lineage (GPL-3.0-or-later):**
+> PS5LM Strata is a fork of **[PS5LM Plus](https://github.com/abhi245y/PS5LM-Plus)** by **abhi245y** (native PS5 GPU title, TV dashboard, planner, and model market), which itself grew out of **[PS5LM](https://github.com/cobanov/PS5LM)** by **Mert Cobanov** (original PS5 `llama.cpp` port, payload, and console research).
+> It also depends on:
+> - **[PS5_Vulkan](https://github.com/mihawk-99/PS5_Vulkan)**, **PS5_Mesa**, and **PS5_PayloadSDK** by **Mihawk-99** (RADV Vulkan 1.4 port & native title tooling)
+> - **[ps5-opengl](https://github.com/BlackBearRevived/ps5-opengl)** and **[ps5-homebrew-ui](https://github.com/BlackBearRevived/ps5-homebrew-ui)** by **BlackBearRevived** (OpenGL 4.6 runtime & Pulse UI kit)
+> - **[llama.cpp](https://github.com/ggml-org/llama.cpp)** (`ggml-org`), **[ps5-payload-dev SDK](https://github.com/ps5-payload-dev/sdk)** (**John Törnblom**), and **[ps5-exporter](https://github.com/Marice/ps5-exporter)** (**Marice**)
+>
+> All original copyright notices and the GPL-3.0-or-later license are preserved. The original payload's README is kept in [docs/PAYLOAD.md](docs/PAYLOAD.md).
 
 <p align="center">
   <img src="docs/media/app/dashboard-generating.jpg" width="820" alt="The PS5LM Plus dashboard on the TV while Qwen 3.8 27B generates at 20.9 tok/s">

@@ -387,7 +387,7 @@ int main(int argc, char ** argv) {
     step(20, press(hui::Action::back), false);
     shot("17-busy");
     dash.set_busy("");
-    dash.ask_storage("PPSA99581", "16 GiB", "12.70");
+    dash.ask_storage("PPSA99582", "16 GiB", "12.70");
     step(30, nav(hui::Direction::none), false);
     shot("18-storage");
     step(30, nav(hui::Direction::down), false);

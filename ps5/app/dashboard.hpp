@@ -55,6 +55,7 @@ class Dashboard {
     bool busy() const { return !busy_title_.empty(); }
     // The last debug report, for its row in Settings: where it went, or why not.
     void set_debug_note(std::string note) { debug_note_ = std::move(note); }
+    void set_io_probe_note(std::string note) { io_probe_note_ = std::move(note); }
     // The first start without /data: get full storage and come back, or go
     // on in the app's own space (`room`, from param.json). Over everything
     // until answered, with storage_hen or storage_app.
@@ -87,7 +88,7 @@ class Dashboard {
     struct Request {
         enum Kind { none, load, unload, settings, clear_scratch, market_search, market_open, market_plan, market_download,
                     market_download_unload, download_pause, download_resume, download_remove, storage_hen,
-                    storage_app, debug_report } kind = none;
+                    storage_app, debug_report, io_probe } kind = none;
         std::string path;   // a model, a market query, or the folder a download goes to (empty: the setting)
         int repo = -1, file = -1;  // a market file, or (repo) a download's index
     };
@@ -133,6 +134,7 @@ class Dashboard {
     int   storage_choice_ = 0;     // 0 the HEN, 1 the app's own space
     std::string storage_title_, storage_room_, storage_firmware_;
     std::string debug_note_ = "Logs, settings and the console's state in one file";
+    std::string io_probe_note_ = "Press Cross to run";
     void draw_storage(hui::gfx::DrawList & list) const;
     bool  debug_confirm_ = false;  // the popup before the first debug report
     bool  klog_confirm_ = false;   // the popup before Kernel log in reports goes on

@@ -1,4 +1,4 @@
-name: Build PS5LM-Plus (Qwen4 + MTP)
+name: Build PS5LM Strata (Qwen4 + MTP)
 
 on:
   push:
@@ -254,10 +254,10 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: ps5lm-plus-strata-artifacts
+          name: ps5lm-strata-artifacts
           path: |
-            build/release/ps5lm-plus-v*.zip
-            build/release/ps5lm-plus-v*.zip.sha256
+            build/release/ps5lm-strata-v*.zip
+            build/release/ps5lm-strata-v*.zip.sha256
             probes/ioprobe/ioprobe.elf
 
       - name: Publish rolling CI pre-release (v0.9.0-ci)
@@ -270,10 +270,10 @@ jobs:
             gh release delete v0.9.0-ci --cleanup-tag --yes
           fi
           gh release create v0.9.0-ci \
-            build/release/ps5lm-plus-v*.zip \
-            build/release/ps5lm-plus-v*.zip.sha256 \
+            build/release/ps5lm-strata-v*.zip \
+            build/release/ps5lm-strata-v*.zip.sha256 \
             probes/ioprobe/ioprobe.elf \
             --prerelease \
             --target "${GITHUB_SHA}" \
-            --title "PS5LM-Plus v0.9.0 (CI)" \
+            --title "PS5LM Strata v0.9.0 (CI)" \
             --notes "Automated CI build from commit ${GITHUB_SHA}."

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Packages the built app for a release: build/release/ps5lm-plus-v<version>.zip
-# holding the PPSA99581 title folder, plus its sha256. The version comes from
+# Packages the built app for a release: build/release/ps5lm-strata-v<version>.zip
+# holding the PPSA99582 title folder, plus its sha256. The version comes from
 # ps5/app/version.hpp; the git tag is v<version>.
 #
 #   scripts/build-app.sh && scripts/release-app.sh
@@ -13,7 +13,7 @@ version=$(sed -n 's/^#define PS5LM_VERSION "\(.*\)"$/\1/p' "$root/ps5/app/versio
 title=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["titleId"])' "$root/ps5/app/sce_sys/param.json")
 app="$root/build/app-ps5/title/$title"
 out="$root/build/release"
-zip="$out/ps5lm-plus-v$version.zip"
+zip="$out/ps5lm-strata-v$version.zip"
 
 [ -f "$app/eboot.bin" ] || { echo "release-app: build it first (scripts/build-app.sh)" >&2; exit 1; }
 grep -q "^## \[$version\]" "$root/CHANGELOG.md" || { echo "release-app: CHANGELOG.md has no [$version] entry" >&2; exit 1; }
