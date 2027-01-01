@@ -61,8 +61,7 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
   }
   .port-stack:hover { border-color: rgba(56,217,169,.42); background: rgba(56,217,169,.08); color: var(--ink); }
   .port-stack.shown { border-color: rgba(56,217,169,.55); background: rgba(56,217,169,.12); color: var(--brand); }
-  .port-stack .sub2 { color: var(--faint); font-size: 11.5px; }
-  .port-stack:hover .sub2, .port-stack.shown .sub2 { color: inherit; opacity: .82; }
+  .port-stack .sub2 { color: inherit; font-size: 12px; }
   .tabs { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
   .tab {
     background: transparent; border: 0; color: var(--muted); font: inherit; font-size: 14px; font-weight: 500;

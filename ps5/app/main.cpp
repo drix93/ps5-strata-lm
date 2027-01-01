@@ -1219,6 +1219,7 @@ int main(int, char **) {
         ucfg.title_id   = tid.empty() ? std::string("PPSA99582") : tid;
         ucfg.staged_dir = "/data/ps5-drive/" + ucfg.title_id;
         updater.configure(ucfg);
+        updater.check_async(false);
     }
     WebDashboard web_dash;
     web_dash.set_notes(get_ioprobe_note(), last_debug_note);
@@ -1284,6 +1285,7 @@ int main(int, char **) {
         sounds->load(std::string(kAssets) + "/audio/sfx");
         dash = std::make_unique<Dashboard>(fonts);
         dash->set_settings(models.settings);
+        dash->set_update(updater.snapshot());
     }
 
     Market    market;
@@ -1315,7 +1317,8 @@ int main(int, char **) {
     int64_t last = hui::sys::monotonic_us();
     const int64_t boot_us = last;
     int64_t last_local_upd_us = last;
-    bool initial_update_checked = false;
+    int64_t last_full_upd_us = last;
+    bool boot_upd_retried = false;
     bool update_busy_shown = false;
     bool was_serving = false;
     bool rescanning = false;
@@ -1378,11 +1381,19 @@ int main(int, char **) {
                 restart_at = n + (ui_ok ? 3 : 1);
             }
         }
-        if (!initial_update_checked && (now - boot_us) >= 5000000) {
-            initial_update_checked = true;
+        if (!boot_upd_retried && (now - boot_us) >= 12000000) {
+            boot_upd_retried = true;
+            const UpdateView uv_chk = updater.snapshot();
+            if (!uv_chk.checked || !uv_chk.error.empty()) {
+                last_full_upd_us = now;
+                last_local_upd_us = now;
+                updater.check_async(false);
+            }
+        } else if ((now - last_full_upd_us) >= 900000000) {
+            last_full_upd_us = now;
             last_local_upd_us = now;
             updater.check_async(false);
-        } else if (initial_update_checked && (now - last_local_upd_us) >= 60000000) {
+        } else if ((now - last_local_upd_us) >= 60000000) {
             last_local_upd_us = now;
             updater.check_async(true);
         }

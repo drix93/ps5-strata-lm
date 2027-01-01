@@ -1267,7 +1267,7 @@ void Dashboard::draw_header(gfx::DrawList & list) const {
                                      : std::string(":8081");
     const float port_x = sep_x + 16.0f;
     ui::text(list, fonts_.mono, "API " + api_port, port_x, y - 21.0f, 18, kInk.with_alpha(kMuted));
-    ui::text(list, fonts_.mono, "Web :8082", port_x, y, 18, kInk.with_alpha(kFaint));
+    ui::text(list, fonts_.mono, "Web :8082", port_x, y, 18, kInk.with_alpha(kMuted));
 
     const char * word  = state_word(live_.state);
     const Color  dot   = state_color(live_.state);

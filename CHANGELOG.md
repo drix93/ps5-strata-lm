@@ -5,6 +5,15 @@ Versions follow [semver](https://semver.org). The app's version is set in
 `v<version>` and ships `ps5lm-plus-v<version>.zip` (see `scripts/release-app.sh`).
 v0.1.x are the original PS5LM payload releases by Mert Cobanov.
 
+## [0.10.6]
+
+### Changed
+- **Matched port text color (`dashboard.cpp`, `web_dashboard_html.hpp`)**: `Web :8082` now uses the
+  exact same color as `API :8081` on both the TV dashboard and the `:8082` web dashboard.
+- **Immediate startup update check (`main.cpp`)**: run the full `/data/ps5-drive` + GitHub Releases
+  check immediately at app launch (with a one-time +12 s retry if the boot check failed or did not
+  complete, and a periodic 15-minute GitHub re-check alongside the 60-second local poll).
+
 ## [0.10.5]
 
 ### Changed
