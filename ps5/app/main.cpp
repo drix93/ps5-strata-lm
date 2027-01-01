@@ -784,14 +784,8 @@ struct Models {
 
     void start(const std::string & path, std::vector<std::string> args, StatsCollector & stats, const Live & model_part) {
         // llama.cpp's own log, written as it goes (it survives a crash), and
-        // the metrics the dashboard reads. -lv 4 exposes LLAMA_LOG_INFO lines
-        // (llama_disk_store, MoE cache stats, memory breakdown) in llama.log.
+        // the metrics the dashboard reads.
         args.insert(args.begin(), { "--log-file", kLlamaLog });
-        if (std::find(args.begin(), args.end(), "-lv") == args.end() &&
-            std::find(args.begin(), args.end(), "--verbosity") == args.end() &&
-            std::find(args.begin(), args.end(), "--log-verbosity") == args.end()) {
-            args.insert(args.begin(), { "-lv", "4" });
-        }
         if (std::find(args.begin(), args.end(), "--metrics") == args.end()) {
             args.push_back("--metrics");
         }

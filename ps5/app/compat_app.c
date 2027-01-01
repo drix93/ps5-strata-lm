@@ -263,3 +263,42 @@ int accept4(int s, struct sockaddr *restrict addr, socklen_t *restrict addrlen, 
 /* ps5-homebrew-ui's system.cpp calls this before hiding the splash, for apps
  * whose runtime holds the request back; PS5LM's does not. */
 void hui_release_splash(void) {}
+
+/* Sony's libSceLibcInternal localeconv() returns decimal_point = "" while
+ * strtod() reads '.'. nlohmann::json only checks for NULL, so it substitutes
+ * '\0' for '.' and aborts with GGML_ASSERT(endptr == end) on every JSON float
+ * (temperature, top_p, presence_penalty, etc.). Bind callers statically to
+ * POSIX C-locale conventions via libps5app_compat.a. */
+#include <limits.h>
+#include <locale.h>
+
+static struct lconv ps5_c_lconv = {
+    .decimal_point      = ".",
+    .thousands_sep      = "",
+    .grouping           = "",
+    .int_curr_symbol    = "",
+    .currency_symbol    = "",
+    .mon_decimal_point  = "",
+    .mon_thousands_sep  = "",
+    .mon_grouping       = "",
+    .positive_sign      = "",
+    .negative_sign      = "",
+    .int_frac_digits    = CHAR_MAX,
+    .frac_digits        = CHAR_MAX,
+    .p_cs_precedes      = CHAR_MAX,
+    .p_sep_by_space     = CHAR_MAX,
+    .n_cs_precedes      = CHAR_MAX,
+    .n_sep_by_space     = CHAR_MAX,
+    .p_sign_posn        = CHAR_MAX,
+    .n_sign_posn        = CHAR_MAX,
+    .int_p_cs_precedes  = CHAR_MAX,
+    .int_n_cs_precedes  = CHAR_MAX,
+    .int_p_sep_by_space = CHAR_MAX,
+    .int_n_sep_by_space = CHAR_MAX,
+    .int_p_sign_posn    = CHAR_MAX,
+    .int_n_sign_posn    = CHAR_MAX,
+};
+
+struct lconv *localeconv(void) {
+    return &ps5_c_lconv;
+}

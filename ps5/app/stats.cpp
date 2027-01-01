@@ -322,7 +322,7 @@ void StatsCollector::run() {
         const double gen_s  = metric(m, "tokens_predicted_seconds_total");
         const bool   working = metric(m, "requests_processing") > 0;
         std::string  slots;
-        if (up) {
+        if (up && (working || !have_last || last_working)) {
             slots = http_get(port_, "/slots");
         }
 
@@ -460,15 +460,19 @@ void StatsCollector::run() {
                 const double dgen = gen_s - last_gen_s;
                 live_.gen_tps = dgen > 0.05 ? (float) ((tokens - last_tokens) / dgen) : 0.0f;
             }
-            live_.ctx_used = (uint32_t) (json_int(slots, "n_prompt_tokens") + json_int(slots, "n_decoded"));
-            // The server's counters move only when a request ends, so during a
-            // long reply the speed comes from the slot's decoded count.
-            const double decoded = (double) json_int(slots, "n_decoded");
-            if (working && have_last && decoded > last_decoded && dt > 0) {
-                live_.gen_tps  = (float) ((decoded - last_decoded) / dt);
-                live_.gpu_busy = 1.0f;  // ponytail: a decoding slot keeps the GPU busy; no finer reading mid-request
+            if (!slots.empty()) {
+                live_.ctx_used = (uint32_t) (json_int(slots, "n_prompt_tokens") + json_int(slots, "n_decoded"));
+                // The server's counters move only when a request ends, so during a
+                // long reply the speed comes from the slot's decoded count.
+                const double decoded = (double) json_int(slots, "n_decoded");
+                if (working && have_last && decoded > last_decoded && dt > 0) {
+                    live_.gen_tps  = (float) ((decoded - last_decoded) / dt);
+                    live_.gpu_busy = 1.0f;  // ponytail: a decoding slot keeps the GPU busy; no finer reading mid-request
+                }
+                last_decoded = working ? decoded : 0;
+            } else if (!working) {
+                last_decoded = 0;
             }
-            last_decoded = working ? decoded : 0;
             have_last   = true;
             last_busy   = busy_s;
             last_tokens = tokens;

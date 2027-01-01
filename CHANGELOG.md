@@ -5,6 +5,19 @@ Versions follow [semver](https://semver.org). The app's version is set in
 `v<version>` and ships `ps5lm-plus-v<version>.zip` (see `scripts/release-app.sh`).
 v0.1.x are the original PS5LM payload releases by Mert Cobanov.
 
+## [0.10.2]
+
+### Fixed
+- **JSON float crash (`compat_app.c`)**: overrode `localeconv()` with POSIX C-locale conventions
+  (`decimal_point = "."`). Sony's `libSceLibcInternal.prx` returns `decimal_point = ""`, which
+  caused `nlohmann::json` (`vendor/nlohmann/json.hpp:8323`) to replace `'.'` with `'\0'` and abort
+  `llama-server` on every request containing a JSON float (such as `temperature` or `top_p`).
+
+### Changed
+- **Cleaner logs & idle polling (`main.cpp`, `stats.cpp`)**: removed the automatic `-lv 4`
+  insertion (preventing twice-per-second `SRV_TRC` `all slots are idle` spam and `common_log`
+  lag; `-lv 4` can still be passed via `app-args.txt`), and skipped polling `/slots` while idle.
+
 ## [0.10.1]
 
 ### Fixed
