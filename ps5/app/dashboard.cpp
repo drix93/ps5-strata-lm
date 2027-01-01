@@ -216,9 +216,9 @@ constexpr SettingCategory kCategories[] = {
         { Setting::headless, "Headless boot (+420 MiB)", "Skips TV OpenGL UI on launch to expand Strata cache. Restarts app; Options restores TV." } },
       3 },
     { "Network", "Ports for the OpenAI/Chat API and the Remote Pulse web dashboard.",
-      { { Setting::api_port, "API port", "OpenAI API & web chat port. Left/Right: presets, L2/R2: fine +/-1." },
-        { Setting::web_port, "Web dashboard port", "Remote Pulse web mirror port. Left/Right: presets, L2/R2: fine +/-1." },
-        { Setting::apply_ports, "Apply port changes", "Restarts PS5LM Strata cleanly on the new ports (keeps loaded model)." } },
+      { { Setting::api_port, "API port", "Draft only. Left/Right: presets, L2/R2: +/-1. Apply port changes saves; Circle discards." },
+        { Setting::web_port, "Web dashboard port", "Draft only. Left/Right: presets, L2/R2: +/-1. Apply port changes saves; Circle discards." },
+        { Setting::apply_ports, "Apply port changes", "Saves draft ports and restarts PS5LM Strata cleanly (keeps loaded model)." } },
       3 },
     { "Updates", "In-place updates from /data/ps5-drive or GitHub Releases (no uninstall or reboot).",
       { { Setting::check_update, "Check for updates", "Checks /data/ps5-drive and GitHub Releases for a newer PS5LM Strata build." },
@@ -278,11 +278,15 @@ void Dashboard::update(const hui::InputFrame & raw, float dt, ui::Feedback & fee
             feedback.play(hui::audio::Cue::back);
         }
     } else if (!modal && !overlay && input.is_pressed(Action::touch)) {
+        discard_port_drafts();
         ip_open_ = true;
         feedback.play(hui::audio::Cue::open);
     } else if (step != 0 && !overlay) {
         const int next = page_ + step;
         if (next >= 0 && next < kPages) {
+            if (page_ == 1 && next != 1) {
+                discard_port_drafts();
+            }
             page_from_ = page_;
             page_ = next;
             page_age_ = 0;
@@ -731,7 +735,10 @@ void Dashboard::update_settings(const hui::InputFrame & input, ui::Feedback & fe
             debug_confirm_ = true;  // what a report holds, once, before the first
             feedback.play(hui::audio::Cue::modal_open);
         } else if (input.is_pressed(Action::confirm) && id == Setting::apply_ports) {
-            if (settings_.api_port != live_.api_port || settings_.web_port != live_.web_port) {
+            if (draft_api_port_ != live_.api_port || draft_web_port_ != live_.web_port) {
+                settings_.api_port = draft_api_port_;
+                settings_.web_port = draft_web_port_;
+                ports_draft_dirty_ = false;
                 request_ = { Request::restart_ports, "" };
                 feedback.play(hui::audio::Cue::complete);
             } else {
@@ -754,22 +761,43 @@ void Dashboard::update_settings(const hui::InputFrame & input, ui::Feedback & fe
             feedback.play(hui::audio::Cue::saved);
         }
         if (input.is_pressed(Action::back)) {
+            discard_port_drafts();
             in_rows_ = false;
             feedback.play(hui::audio::Cue::back);
         }
         return;
     }
-    if ((id == Setting::api_port || id == Setting::web_port) &&
-        (input.is_pressed(Action::jump_prev) || input.is_pressed(Action::jump_next))) {
-        const int fine = input.is_pressed(Action::jump_next) ? 1 : -1;
-        const bool ok = (id == Setting::api_port)
-                            ? step_port_fine(settings_.api_port, settings_.web_port, fine)
-                            : step_port_fine(settings_.web_port, settings_.api_port, fine);
-        if (ok) {
-            request_ = { Request::settings, "" };
-            feedback.play(hui::audio::Cue::slider, 1.0f + 0.05f * (float) fine);
-        } else {
-            feedback.play(hui::audio::Cue::error, 1.0f, 0.0f, 0.6f);
+    if (id == Setting::api_port || id == Setting::web_port) {
+        if (input.is_pressed(Action::jump_prev) || input.is_pressed(Action::jump_next)) {
+            const int fine = input.is_pressed(Action::jump_next) ? 1 : -1;
+            const bool ok = (id == Setting::api_port)
+                                ? step_port_fine(draft_api_port_, draft_web_port_, fine)
+                                : step_port_fine(draft_web_port_, draft_api_port_, fine);
+            if (ok) {
+                ports_draft_dirty_ = (draft_api_port_ != live_.api_port || draft_web_port_ != live_.web_port);
+                feedback.play(hui::audio::Cue::slider, 1.0f + 0.05f * (float) fine);
+            } else {
+                feedback.play(hui::audio::Cue::error, 1.0f, 0.0f, 0.6f);
+            }
+            return;
+        }
+        if (input.nav == Direction::left || input.nav == Direction::right) {
+            const int pdir = input.nav == Direction::right ? 1 : -1;
+            const bool ok = (id == Setting::api_port)
+                                ? step_port_preset(draft_api_port_, draft_web_port_, kApiPortPresets, pdir)
+                                : step_port_preset(draft_web_port_, draft_api_port_, kWebPortPresets, pdir);
+            if (ok) {
+                ports_draft_dirty_ = (draft_api_port_ != live_.api_port || draft_web_port_ != live_.web_port);
+                feedback.play(hui::audio::Cue::slider, 1.0f + 0.05f * (float) pdir);
+            } else if (!input.nav_repeat) {
+                feedback.play(hui::audio::Cue::error, 1.0f, 0.0f, 0.6f);
+            }
+            return;
+        }
+        if (input.is_pressed(Action::back)) {
+            discard_port_drafts();
+            in_rows_ = false;
+            feedback.play(hui::audio::Cue::back);
         }
         return;
     }
@@ -1424,7 +1452,9 @@ void Dashboard::draw_header(gfx::DrawList & list) const {
                                      ? live_.address.substr(colon)
                                      : (":" + std::to_string(live_.api_port));
     const float port_x = sep_x + 16.0f;
-    ui::text(list, fonts_.mono, "API " + api_port, port_x, y - 21.0f, 18, kInk.with_alpha(kMuted));
+    const bool api_idle = (live_.state == ServerState::no_model || live_.state == ServerState::failed);
+    ui::text(list, fonts_.mono, "API " + api_port, port_x, y - 21.0f, 18,
+             kInk.with_alpha(api_idle ? kFaint : kMuted));
     ui::text(list, fonts_.mono, "Web :" + std::to_string(live_.web_port), port_x, y, 18, kInk.with_alpha(kMuted));
 
     const char * word  = state_word(live_.state);
@@ -1512,6 +1542,7 @@ void Dashboard::draw_library(gfx::DrawList & list, std::uint32_t glass) const {
 }
 
 void Dashboard::open_library() {
+    discard_port_drafts();
     library_open_ = true;
     library_cursor_ = 0;
     for (int i = 0; i < (int) live_.models.size(); ++i) {
@@ -1523,6 +1554,7 @@ void Dashboard::open_library() {
 }
 
 void Dashboard::open_bench(const std::string & model_path) {
+    discard_port_drafts();
     bench_open_ = true;
     bench_row_ = 0;
     bench_scope_idx_ = 0;
@@ -2067,13 +2099,18 @@ void Dashboard::draw_ip_overlay(gfx::DrawList & list, std::uint32_t glass) const
     ui::text(list, f.mono, host, panel.x + 56, panel.y + 206, 44, kInk);
     list.rounded_rect({ panel.x + 56, panel.y + 234, panel.w - 112, 1 }, 0, kInk.with_alpha(0.12f));
 
+    const bool api_off = (live_.state == ServerState::no_model || live_.state == ServerState::failed);
     const struct {
         const char * label;
         std::string  url;
         Color        color;
     } endpoints[3] = {
-        { "OPENAI API", connected ? ("http://" + host + ":" + api_port_num + "/v1") : std::string(kDash), kCyan },
-        { "WEB CHAT", connected ? ("http://" + host + ":" + api_port_num + "/") : std::string(kDash), kLime },
+        { "OPENAI API", !connected ? std::string(kDash)
+                        : api_off  ? ("Load a model to start API (:" + api_port_num + ")")
+                                   : ("http://" + host + ":" + api_port_num + "/v1"), kCyan },
+        { "WEB CHAT", !connected ? std::string(kDash)
+                      : api_off  ? ("Load a model to start API (:" + api_port_num + ")")
+                                 : ("http://" + host + ":" + api_port_num + "/"), kLime },
         { "REMOTE PULSE DASHBOARD", connected ? ("http://" + host + ":" + std::to_string(live_.web_port) + "/") : std::string(kDash), kBrand },
     };
     for (int i = 0; i < 3; ++i) {
@@ -2295,7 +2332,7 @@ void Dashboard::draw_settings(gfx::DrawList & list) const {
         const float y = r.y + 16.0f * (1.0f - tween::stagger(page_age_, i + 1, 0.06f, 0.4f));
         const Rect row{ r.x, y, r.w, r.h };
         const SettingRow & sr = c.rows[i];
-        const bool ports_dirty = (settings_.api_port != live_.api_port || settings_.web_port != live_.web_port);
+        const bool ports_dirty = (draft_api_port_ != live_.api_port || draft_web_port_ != live_.web_port);
         const bool hi_row = (sr.id == Setting::install_update && update_.available) ||
                             (sr.id == Setting::apply_ports && ports_dirty);
         if (hi_row) {
@@ -2347,9 +2384,9 @@ void Dashboard::draw_settings(gfx::DrawList & list) const {
                 v = "Options also toggles";
             } else if (sr.id == Setting::apply_ports) {
                 if (ports_dirty) {
-                    std::snprintf(t, sizeof(t), "Restart -> API :%u, Web :%u",
-                                  static_cast<unsigned>(settings_.api_port),
-                                  static_cast<unsigned>(settings_.web_port));
+                    std::snprintf(t, sizeof(t), "Unapplied -> API :%u, Web :%u",
+                                  static_cast<unsigned>(draft_api_port_),
+                                  static_cast<unsigned>(draft_web_port_));
                     ink = kBrand;
                 } else {
                     std::snprintf(t, sizeof(t), "Active (API :%u, Web :%u)",
@@ -2383,12 +2420,15 @@ void Dashboard::draw_settings(gfx::DrawList & list) const {
             if (focused) {
                 list.rounded_rect({ cx - w * 0.5f + 34, row.cy() - 24, w - 68, 48 }, 14, kBlack.with_alpha(0.25f));
             }
-            const std::string v = setting_text(settings_, sr.id, live_.models, live_.drives);
+            Settings disp_settings = settings_;
+            disp_settings.api_port = draft_api_port_;
+            disp_settings.web_port = draft_web_port_;
+            const std::string v = setting_text(disp_settings, sr.id, live_.models, live_.drives);
             ui::text(list, f.semibold, f.semibold.font->fit(v, 26, w - 100), cx, row.cy() + 9, 26,
                      focused ? kInk : kInk.with_alpha(0.84f), gfx::Align::center);
-            Settings probe = settings_;
+            Settings probe = disp_settings;
             const bool left_ok = step_setting(probe, sr.id, -1, live_.models, live_.drives);
-            probe = settings_;
+            probe = disp_settings;
             const bool right_ok = step_setting(probe, sr.id, 1, live_.models, live_.drives);
             const Color tint = focused ? kCyan : kInk;
             const float rest = focused ? 1.0f : 0.5f;

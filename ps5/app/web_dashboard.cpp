@@ -8,6 +8,7 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <pthread.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -370,6 +371,7 @@ void WebDashboard::start(int port, int api_port,
     }
     port_           = port;
     api_port_       = api_port;
+    bound_port_.store(0);
     get_live_       = std::move(get_live);
     app_log_path_   = std::move(app_log_path);
     llama_log_path_ = std::move(llama_log_path);
@@ -378,7 +380,7 @@ void WebDashboard::start(int port, int api_port,
         settings_ = initial_settings;
         disp_     = initial_disp;
     }
-    std::thread([this] { run(); }).detach();
+    accept_thread_ = std::thread([this] { run(); });
 }
 
 void WebDashboard::stop() {
@@ -386,8 +388,16 @@ void WebDashboard::stop() {
     if (listen_fd_ >= 0) {
         const int fd = listen_fd_;
         listen_fd_ = -1;
+        shutdown(fd, SHUT_RDWR);
         close(fd);
     }
+    if (accept_thread_.joinable()) {
+        accept_thread_.join();
+    }
+    for (int i = 0; i < 50 && active_clients_.load() > 0; ++i) {
+        usleep(10000);
+    }
+    bound_port_.store(0);
 }
 
 void WebDashboard::set_settings(const Settings & s) {
@@ -431,6 +441,18 @@ bool WebDashboard::pop_command(WebCommand & out) {
     return true;
 }
 
+void * WebDashboard::client_entry(void * arg) {
+    WebClientCtx * ctx = static_cast<WebClientCtx *>(arg);
+    WebDashboard * self = ctx->self;
+    const int cfd = ctx->fd;
+    delete ctx;
+
+    self->handle_client(cfd);
+    close(cfd);
+    self->active_clients_.fetch_sub(1);
+    return nullptr;
+}
+
 void WebDashboard::run() {
     const int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) {
@@ -456,9 +478,18 @@ void WebDashboard::run() {
         return;
     }
 
-    listen_fd_ = fd;
-    std::printf("ps5lm-app: web dashboard listening on http://0.0.0.0:%d\n", port_);
+    sockaddr_in bound = {};
+    socklen_t   blen  = sizeof(bound);
+    if (getsockname(fd, reinterpret_cast<sockaddr *>(&bound), &blen) == 0) {
+        bound_port_.store(static_cast<int>(ntohs(bound.sin_port)));
+    } else {
+        bound_port_.store(port_);
+    }
 
+    listen_fd_ = fd;
+    std::printf("ps5lm-app: web dashboard listening on http://0.0.0.0:%d\n", bound_port_.load());
+
+    constexpr int kMaxClients = 16;
     while (running_) {
         sockaddr_in cli = {};
         socklen_t   len = sizeof(cli);
@@ -473,15 +504,34 @@ void WebDashboard::run() {
             usleep(100000);
             continue;
         }
-        timeval tv = { 5, 0 };
-        setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-        setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        timeval rtv = { 3, 0 };
+        timeval stv = { 5, 0 };
+        setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
+        setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &stv, sizeof(stv));
 #ifdef SO_NOSIGPIPE
         int one = 1;
         setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 #endif
-        handle_client(cfd);
-        close(cfd);
+        if (active_clients_.load() >= kMaxClients) {
+            static constexpr char kBusy[] = R"({"ok":false,"error":"too many concurrent connections"})";
+            send_json(cfd, 503, "Service Unavailable", kBusy);
+            close(cfd);
+            continue;
+        }
+        WebClientCtx * ctx = new WebClientCtx{ this, cfd };
+        active_clients_.fetch_add(1);
+        pthread_t tid{};
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        pthread_attr_setstacksize(&attr, 128u * 1024u);
+        if (pthread_create(&tid, &attr, &WebDashboard::client_entry, ctx) != 0) {
+            delete ctx;
+            active_clients_.fetch_sub(1);
+            handle_client(cfd);
+            close(cfd);
+        }
+        pthread_attr_destroy(&attr);
     }
 
     if (listen_fd_ == fd) {
@@ -550,6 +600,11 @@ void WebDashboard::handle_client(int fd) {
 
     if (method == "OPTIONS") {
         send_http(fd, 204, "No Content", "text/plain", "", 0);
+        return;
+    }
+
+    if (method == "GET" && path == "/favicon.ico") {
+        send_http(fd, 204, "No Content", "image/x-icon", "", 0);
         return;
     }
 

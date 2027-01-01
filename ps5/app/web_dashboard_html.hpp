@@ -874,7 +874,15 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
     var serving = (d.state === 'ready' || d.state === 'generating');
     var apiPort = d.api_port || 8081;
     var host = location.hostname || 'localhost';
-    $('btnChat').href = 'http://' + host + ':' + apiPort + '/';
+    var chatBtn = $('btnChat');
+    chatBtn.href = 'http://' + host + ':' + apiPort + '/';
+    if (d.state === 'no_model' || d.state === 'failed') {
+      chatBtn.style.opacity = '0.5';
+      chatBtn.title = 'Load a model first to start the API & chat server (port ' + apiPort + ')';
+    } else {
+      chatBtn.style.opacity = '';
+      chatBtn.title = 'Open llama-server Web Chat (port ' + apiPort + ')';
+    }
     $('footWebPort').textContent = d.web_port || 8082;
     renderHeaderAddr(d);
 

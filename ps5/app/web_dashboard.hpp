@@ -15,6 +15,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <thread>
 
 namespace ps5lm {
 
@@ -83,19 +84,28 @@ class WebDashboard {
     void set_update(const UpdateView & u);
     void set_bench(const BenchView & b);
     bool pop_command(WebCommand & out);
+    int  bound_port() const { return bound_port_.load(); }
 
   private:
+    struct WebClientCtx {
+        WebDashboard * self;
+        int            fd;
+    };
+    static void * client_entry(void * arg);
     void run();
     void handle_client(int fd);
     void push_command(WebCommand cmd);
 
     int                   port_     = 8082;
     int                   api_port_ = 8081;
+    std::atomic<int>      bound_port_{ 0 };
     std::function<Live()> get_live_;
     std::string           app_log_path_;
     std::string           llama_log_path_;
 
     std::atomic<bool> running_{ false };
+    std::atomic<int>  active_clients_{ 0 };
+    std::thread       accept_thread_;
     int               listen_fd_ = -1;
 
     std::mutex             state_mu_;

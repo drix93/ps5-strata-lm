@@ -1842,8 +1842,14 @@ int main(int, char **) {
             // keeps its settings until it is loaded again.
             // Only the context and cache limits change the plans; rescanning
             // reads every model's header, seconds with a USB drive.
+            // Defensively preserve active ports: only restart_ports (or Web
+            // set_settings) may persist port changes to settings.json.
             const Settings was = models.settings;
+            const uint16_t saved_api = models.settings.api_port;
+            const uint16_t saved_web = models.settings.web_port;
             models.settings = dash->settings();
+            models.settings.api_port = saved_api;
+            models.settings.web_port = saved_web;
             g_klog.enable(models.settings.kernel_log);
             save_settings(kSettings.c_str(), models.settings);
             web_dash.set_settings(models.settings);
@@ -1854,6 +1860,10 @@ int main(int, char **) {
             std::printf("ps5lm-app: settings saved\n");
         } else if (req.kind == Dashboard::Request::restart_ports) {
             clear_bench_job(kBenchJob);
+            if (dash) {
+                models.settings.api_port = dash->settings().api_port;
+                models.settings.web_port = dash->settings().web_port;
+            }
             save_settings(kSettings.c_str(), models.settings);
             web_dash.set_settings(models.settings);
             std::ofstream(kChoice) << (models.running.empty() ? std::string("none") : models.running) << "\n";
@@ -1876,7 +1886,11 @@ int main(int, char **) {
             updater.install_async();
         } else if (req.kind == Dashboard::Request::toggle_headless) {
             clear_bench_job(kBenchJob);
+            const uint16_t saved_api = models.settings.api_port;
+            const uint16_t saved_web = models.settings.web_port;
             models.settings = dash->settings();
+            models.settings.api_port = saved_api;
+            models.settings.web_port = saved_web;
             save_settings(kSettings.c_str(), models.settings);
             web_dash.set_settings(models.settings);
             manual_screen_sleep = false;

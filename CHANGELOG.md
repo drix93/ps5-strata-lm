@@ -26,6 +26,22 @@ v0.1.x are the original PS5LM payload releases by Mert Cobanov.
   TTFT, MTP acceptance %, Strata MoE hit-rate delta, average/peak SoC watts, `J/tok`, peak
   SoC/CPU °C, and fan %.
 
+### Fixed
+- **Unconfirmed TV port changes silently saved (`dashboard.{hpp,cpp}`, `main.cpp`)**: stepping
+  `API port` or `Web dashboard port` in **Settings > Network** now edits local draft values
+  only and never writes `/data/PS5LM/settings.json` until **Apply port changes** is explicitly
+  pressed; backing out with `Circle` or switching pages discards unapplied drafts. `main.cpp`
+  also defensively preserves active ports during unrelated `Request::settings` and
+  `toggle_headless` saves.
+- **Browser pre-connect head-of-line blocking (`web_dashboard.{hpp,cpp}`)**: switched
+  `WebDashboard` from single-threaded synchronous `handle_client()` to a bounded concurrent
+  detached-pthread dispatcher (max 16 sockets, 128 KiB stacks, `SO_RCVTIMEO = 3 s`), added
+  `204 No Content` for `/favicon.ico`, and added a joinable accept thread for clean shutdown.
+- **API status clarity when no model is loaded (`dashboard.cpp`, `web_dashboard_html.hpp`)**:
+  dims `API :port` in the TV header and `Open Chat` on the Web dashboard when `state` is
+  `no_model` or `failed`, and explains on the Touchpad overlay to load a model to start the
+  API port.
+
 ## [0.10.9]
 
 ### Added

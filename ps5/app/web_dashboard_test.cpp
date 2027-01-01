@@ -8,10 +8,19 @@
 
 #include <nlohmann/json.hpp>
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <string>
+#include <thread>
 
 int main() {
     ps5lm::Live live;
@@ -179,6 +188,61 @@ int main() {
 
     // Invalid JSON rejected.
     assert(!ps5lm::apply_settings_json_patch(s, "{bad", headless_changed, planner_changed, &ports_changed));
+
+    // Loopback concurrency test: an idle speculative pre-connect socket must NOT block GET /api/state.
+    {
+        ps5lm::WebDashboard wd;
+        wd.start(0, 8081, [&] { return live; }, "", "", s, disp);
+        int port = 0;
+        for (int i = 0; i < 100 && (port = wd.bound_port()) == 0; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        assert(port > 0);
+
+        auto connect_loopback = [port]() {
+            const int fd = socket(AF_INET, SOCK_STREAM, 0);
+            assert(fd >= 0);
+            sockaddr_in a = {};
+            a.sin_family = AF_INET;
+            a.sin_port = htons(static_cast<uint16_t>(port));
+            a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            assert(connect(fd, reinterpret_cast<sockaddr *>(&a), sizeof(a)) == 0);
+            return fd;
+        };
+
+        // Hold an idle socket that sends zero bytes (like Chrome speculative pre-connect).
+        const int idle_fd = connect_loopback();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+        const auto t0 = std::chrono::steady_clock::now();
+        const int req_fd = connect_loopback();
+        timeval tv = { 2, 0 };
+        setsockopt(req_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        const char * http_req = "GET /api/state HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+        assert(send(req_fd, http_req, std::strlen(http_req), 0) == static_cast<ssize_t>(std::strlen(http_req)));
+        std::string resp;
+        char rbuf[4096];
+        for (ssize_t n; (n = recv(req_fd, rbuf, sizeof(rbuf), 0)) > 0;) {
+            resp.append(rbuf, static_cast<size_t>(n));
+        }
+        close(req_fd);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        assert(resp.find("HTTP/1.1 200 OK") == 0);
+        assert(resp.find("\"version\"") != std::string::npos);
+        assert(ms < 500.0);
+
+        // /favicon.ico returns 204 No Content.
+        const int fav_fd = connect_loopback();
+        const char * fav_req = "GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+        assert(send(fav_fd, fav_req, std::strlen(fav_req), 0) == static_cast<ssize_t>(std::strlen(fav_req)));
+        char fbuf[256] = {};
+        const ssize_t fn = recv(fav_fd, fbuf, sizeof(fbuf) - 1, 0);
+        close(fav_fd);
+        assert(fn > 0 && std::string(fbuf, static_cast<size_t>(fn)).find("204 No Content") != std::string::npos);
+
+        close(idle_fd);
+        wd.stop();
+    }
 
     std::puts("web_dashboard_test: ok");
     return 0;

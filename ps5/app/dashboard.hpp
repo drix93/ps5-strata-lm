@@ -71,7 +71,18 @@ class Dashboard {
     void open_library();  // over the dashboard, cursor on the loaded model
     void open_bench(const std::string & model_path = {});
     void set_bench(BenchView view) { bench_ = std::move(view); }
-    void set_settings(const Settings & s) { settings_ = s; }
+    void set_settings(const Settings & s) {
+        settings_ = s;
+        if (!ports_draft_dirty_) {
+            draft_api_port_ = s.api_port;
+            draft_web_port_ = s.web_port;
+        }
+    }
+    void discard_port_drafts() {
+        draft_api_port_    = settings_.api_port;
+        draft_web_port_    = settings_.web_port;
+        ports_draft_dirty_ = false;
+    }
     const Settings & settings() const { return settings_; }
     void set_logs(std::vector<std::string> app, std::vector<std::string> llama);
     void set_market(MarketView view) { market_ = std::move(view); }
@@ -190,6 +201,9 @@ class Dashboard {
     float page_age_ = 10;          // seconds since the page changed
 
     Settings settings_;
+    uint16_t draft_api_port_    = 8081;
+    uint16_t draft_web_port_    = 8082;
+    bool     ports_draft_dirty_ = false;
     int   setting_category_ = 0;
     int   setting_row_ = 0;
     bool  in_rows_ = false;        // the focus is on the rows, not the rail
