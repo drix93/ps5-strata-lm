@@ -5,6 +5,25 @@ Versions follow [semver](https://semver.org). The app's version is set in
 `v<version>` and ships `ps5lm-plus-v<version>.zip` (see `scripts/release-app.sh`).
 v0.1.x are the original PS5LM payload releases by Mert Cobanov.
 
+## [0.10.7]
+
+### Added
+- **FW `14.42` telemetry (`ps5-exporter` `v0.3.2` built from source)**: CI now compiles unmodified
+  `Marice/ps5-exporter` `v0.3.2` against `ps5-payload-dev/sdk` `ca939c8d` (including FW `14.42`
+  offsets), bundles it in `payloads/ps5-exporter.elf`, and publishes it in `update-manifest.json`
+  and release assets so Power, Thermals, Fan, CPU Clock, and Storage metrics work on FW `14.x`.
+- **Web Dashboard remote `press` & `screenshot` API (`web_dashboard.{hpp,cpp}`, `main.cpp`)**:
+  added `POST /api/action` `{"action":"press","key":"..."}`, `{"action":"screenshot"}`, and
+  `GET /api/screen.bmp` so screenshots and UI checks work directly over HTTP on port `8082`.
+
+### Fixed
+- **Power reading from `ps5-exporter` `v0.3.2` (`stats.cpp`)**: prefer `ps5_power_watts` (sum of
+  the 8 SoC rails) with fallback to `ps5_soc_power_raw_value` for older exporter builds.
+
+### Changed
+- **Docs-only CI skip (`.github/workflows/build-ps5.yml`)**: skip full PS5 rebuilds on commits
+  touching only `README.md` or `docs/**`.
+
 ## [0.10.6]
 
 ### Changed

@@ -503,6 +503,30 @@ void WebDashboard::handle_client(int fd) {
         return;
     }
 
+    if (method == "GET" && path == "/api/screen.bmp") {
+        const size_t slash = app_log_path_.find_last_of('/');
+        const std::string bmp_path = (slash == std::string::npos ? std::string(".") : app_log_path_.substr(0, slash)) + "/screen.bmp";
+        FILE * f = std::fopen(bmp_path.c_str(), "rb");
+        if (!f) {
+            send_json(fd, 404, "Not Found", R"({"ok":false,"error":"no screenshot yet"})");
+            return;
+        }
+        std::fseek(f, 0, SEEK_END);
+        const long sz = std::ftell(f);
+        std::fseek(f, 0, SEEK_SET);
+        if (sz <= 0 || sz > 16L * 1024L * 1024L) {
+            std::fclose(f);
+            send_json(fd, 500, "Internal Server Error", R"({"ok":false,"error":"invalid screenshot size"})");
+            return;
+        }
+        std::string bmp(static_cast<size_t>(sz), '\0');
+        const size_t got = std::fread(bmp.data(), 1, bmp.size(), f);
+        std::fclose(f);
+        bmp.resize(got);
+        send_http(fd, 200, "OK", "image/bmp", bmp.data(), bmp.size());
+        return;
+    }
+
     if (method == "POST" && path == "/api/action") {
         const nlohmann::json j = nlohmann::json::parse(body, nullptr, false);
         if (!j.is_object() || !j.contains("action") || !j["action"].is_string()) {
@@ -546,6 +570,15 @@ void WebDashboard::handle_client(int fd) {
             cmd.kind = WebCommand::Kind::check_update;
         } else if (action == "install_update") {
             cmd.kind = WebCommand::Kind::install_update;
+        } else if (action == "press") {
+            if (!j.contains("key") || !j["key"].is_string() || j["key"].get<std::string>().empty()) {
+                send_json(fd, 400, "Bad Request", R"({"ok":false,"error":"missing key"})");
+                return;
+            }
+            cmd.kind = WebCommand::Kind::press;
+            cmd.text = j["key"].get<std::string>();
+        } else if (action == "screenshot") {
+            cmd.kind = WebCommand::Kind::screenshot;
         } else {
             send_json(fd, 400, "Bad Request", R"({"ok":false,"error":"unknown action"})");
             return;

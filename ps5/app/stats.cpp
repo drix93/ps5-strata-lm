@@ -385,7 +385,8 @@ void StatsCollector::run() {
                 from_exporter = true;
                 soc_t = (float) sample(p, "ps5_temperature_celsius{sensor=\"soc0\"}", -1000);
                 cpu_t = (float) sample(p, "ps5_temperature_celsius{sensor=\"cpu\"}", -1000);
-                watts = soc_watts((uint64_t) sample(p, "ps5_soc_power_raw_value", 0));
+                const double pw = sample(p, "ps5_power_watts", 0.0);
+                watts = pw > 0.0 ? (float) pw : soc_watts((uint64_t) sample(p, "ps5_soc_power_raw_value", 0));
                 for (int k = -1; k < 16; ++k) {
                     const std::string name = k < 0 ? std::string("cpu") : "soc" + std::to_string(k);
                     const double t = sample(p, "ps5_temperature_celsius{sensor=\"" + name + "\"}", -1000);

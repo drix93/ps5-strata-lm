@@ -39,6 +39,8 @@ struct WebCommand {
         quit,
         check_update,
         install_update,
+        press,
+        screenshot,
     } kind = Kind::none;
     bool        bool_val = false;
     std::string text;

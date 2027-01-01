@@ -29,12 +29,19 @@ rm -f "$zip"
 (cd "$out" && sha256sum "$(basename "$zip")" > "$(basename "$zip").sha256")
 cp -f "$app/eboot.bin" "$out/eboot.bin"
 cp -f "$app/sce_sys/param.json" "$out/param.json"
+cp -f "$app/payloads/ps5-exporter.elf" "$out/ps5-exporter.elf"
+cp -f "$app/payloads/ps5-exporter-NOTICE.txt" "$out/ps5-exporter-NOTICE.txt"
 python3 - "$version" "$content" "$title" "${RELEASE_TAG:-v$version-ci}" "$out" <<'PYEOF'
 import hashlib, json, pathlib, sys
 version, content, title, tag, out_dir = sys.argv[1:6]
 out = pathlib.Path(out_dir)
 files = []
-for rel, asset in (("eboot.bin", "eboot.bin"), ("sce_sys/param.json", "param.json")):
+for rel, asset in (
+    ("eboot.bin", "eboot.bin"),
+    ("sce_sys/param.json", "param.json"),
+    ("payloads/ps5-exporter.elf", "ps5-exporter.elf"),
+    ("payloads/ps5-exporter-NOTICE.txt", "ps5-exporter-NOTICE.txt"),
+):
     data = (out / asset).read_bytes()
     files.append({
         "path": rel,

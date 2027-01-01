@@ -3,6 +3,9 @@ name: Build PS5LM Strata (Qwen4 + MTP)
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
   workflow_dispatch:
 
 permissions:
@@ -18,6 +21,8 @@ env:
   PS5_SDK_REV: b83202be73e930050e00de0f1b4d9ec46c0391bf
   PS5_OPENGL_TAG: v1.0.5
   PS5_OPENGL_FILE: ps5-opengl-sdk-1.0.5.tar.gz
+  PS5_EXPORTER_TAG: v0.3.2
+  PS5_EXPORTER_SDK_REV: ca939c8d983adfce23df9d58d803695452424e3b
 
 jobs:
   build:
@@ -199,6 +204,35 @@ jobs:
             ls -lh probes/ioprobe/ioprobe.elf
           } 2>&1 | tee "$LOG"
 
+      - name: Restore ps5-exporter cache (FW 14.42 SDK)
+        id: exporter-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .deps/ps5-exporter-built
+          key: ps5-exporter-v1-${{ runner.os }}-${{ env.PS5_EXPORTER_TAG }}-${{ env.PS5_EXPORTER_SDK_REV }}
+
+      - name: Build ps5-exporter v0.3.2 with FW 14.42 SDK
+        if: steps.exporter-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/ps5-payload-dev/sdk.git "$RUNNER_TEMP/exporter-sdk-src"
+          git -C "$RUNNER_TEMP/exporter-sdk-src" fetch --depth 1 origin "${PS5_EXPORTER_SDK_REV}"
+          git -C "$RUNNER_TEMP/exporter-sdk-src" checkout -f --detach FETCH_HEAD
+          make -C "$RUNNER_TEMP/exporter-sdk-src" install DESTDIR="$RUNNER_TEMP/exporter-sdk" LLVM_CONFIG=llvm-config-18
+          git clone --depth 1 --branch "${PS5_EXPORTER_TAG}" https://github.com/Marice/ps5-exporter.git "$RUNNER_TEMP/ps5-exporter-src"
+          make -C "$RUNNER_TEMP/ps5-exporter-src" test
+          PS5_PAYLOAD_SDK="$RUNNER_TEMP/exporter-sdk" make -C "$RUNNER_TEMP/ps5-exporter-src"
+          mkdir -p .deps/ps5-exporter-built
+          cp -f "$RUNNER_TEMP/ps5-exporter-src/ps5-exporter.elf" .deps/ps5-exporter-built/ps5-exporter.elf
+          ls -lh .deps/ps5-exporter-built/ps5-exporter.elf
+
+      - name: Save ps5-exporter cache
+        if: steps.exporter-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .deps/ps5-exporter-built
+          key: ps5-exporter-v1-${{ runner.os }}-${{ env.PS5_EXPORTER_TAG }}-${{ env.PS5_EXPORTER_SDK_REV }}
+
       - name: Restore llama.cpp PS5 build cache
         id: llama-cache
         uses: actions/cache/restore@v4
@@ -227,6 +261,8 @@ jobs:
             echo "Using PS5_OPENGL_SDK=$GLSDK"
             PS5_VULKAN_ROOT="$PWD/.deps/src/PS5_Vulkan" \
             PS5_OPENGL_SDK="$GLSDK" \
+            PS5_EXPORTER_ELF="$PWD/.deps/ps5-exporter-built/ps5-exporter.elf" \
+            PS5_EXPORTER_VERSION="${PS5_EXPORTER_TAG#v}" \
             LLAMA_PREBUILT="${{ steps.llama-cache.outputs.cache-hit == 'true' && '1' || '0' }}" \
             bash scripts/build-app.sh
             VERSION=$(sed -n 's/^#define PS5LM_VERSION "\(.*\)"$/\1/p' ps5/app/version.hpp)
@@ -275,6 +311,8 @@ jobs:
             build/release/update-manifest.json
             build/release/eboot.bin
             build/release/param.json
+            build/release/ps5-exporter.elf
+            build/release/ps5-exporter-NOTICE.txt
             probes/ioprobe/ioprobe.elf
 
       - name: Publish rolling CI pre-release
@@ -294,6 +332,8 @@ jobs:
             build/release/update-manifest.json \
             build/release/eboot.bin \
             build/release/param.json \
+            build/release/ps5-exporter.elf \
+            build/release/ps5-exporter-NOTICE.txt \
             probes/ioprobe/ioprobe.elf \
             --prerelease \
             --target "${GITHUB_SHA}" \

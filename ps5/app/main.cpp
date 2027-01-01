@@ -1324,6 +1324,8 @@ int main(int, char **) {
     bool rescanning = false;
     bool manual_screen_sleep = false;
     bool screen_is_black = false;
+    bool web_screenshot_req = false;
+    std::string web_press_key;
     int64_t last_gen_us = 0;
     uint64_t restart_at = 0;  // the frame to stop the model and restart on, or 0
     for (uint64_t n = 0;; ++n) {
@@ -1431,8 +1433,14 @@ int main(int, char **) {
                 manual_screen_sleep = true;
                 in = {};
             }
-            if (n % 20 == 10 && !screen_is_black) {
-                const std::string key = take_request_file((kDir + "/press").c_str());
+            if (!screen_is_black && (!web_press_key.empty() || n % 20 == 10)) {
+                std::string key;
+                if (!web_press_key.empty()) {
+                    key = std::move(web_press_key);
+                    web_press_key.clear();
+                } else {
+                    key = take_request_file((kDir + "/press").c_str());
+                }
                 const struct {
                     const char *   name;
                     hui::Action    action;
@@ -1652,6 +1660,12 @@ int main(int, char **) {
                 case WebCommand::Kind::install_update:
                     updater.install_async();
                     break;
+                case WebCommand::Kind::press:
+                    web_press_key = wcmd.text;
+                    break;
+                case WebCommand::Kind::screenshot:
+                    web_screenshot_req = true;
+                    break;
                 default:
                     break;
             }
@@ -1805,7 +1819,8 @@ int main(int, char **) {
                 }
                 renderer->draw(frame.overlay);
                 display.present(*renderer);
-                if (n % 60 == 45 && !take_request_file((kDir + "/screenshot").c_str()).empty()) {
+                if (web_screenshot_req || (n % 60 == 45 && !take_request_file((kDir + "/screenshot").c_str()).empty())) {
+                    web_screenshot_req = false;
                     const bool ok = save_screen((kDir + "/screen.bmp").c_str(), display.width(), display.height());
                     std::printf("ps5lm-app: screenshot %s\n", ok ? "saved" : "failed");
                 }
