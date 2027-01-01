@@ -5,6 +5,45 @@ Versions follow [semver](https://semver.org). The app's version is set in
 `v<version>` and ships `ps5lm-strata-v<version>.zip` (see `scripts/release-app.sh`).
 v0.1.x are the original PS5LM payload releases by Mert Cobanov.
 
+## [0.10.9]
+
+### Added
+- **Configurable API & Web Dashboard ports (`settings.{hpp,cpp}`, `model_plan.{hpp,cpp}`,
+  `dashboard.{hpp,cpp}`, `web_dashboard.{hpp,cpp}`, `web_dashboard_html.hpp`, `main.cpp`)**:
+  users can now change both the `llama-server` API port (default `8081`) and the Remote Pulse
+  web dashboard port (default `8082`) in **Settings > Network** on the TV (preset steppers on
+  Left/Right, fine `±1` tuning on `L2`/`R2`, and **Apply port changes** restart row) or on the
+  Web Dashboard (**Network & Ports** card with validation and automatic browser redirect).
+  Persisted in `/data/PS5LM/settings.json`.
+- **High-speed multi-connection TLS model downloader (`fast_http.{hpp,cpp}`,
+  `scripts/build-mbedtls-app.sh`, `market.cpp`)**: replaces the `3–6 MB/s` `libSceHttp2` path
+  with **12 parallel keep-alive HTTP/1.1 + mbedTLS 3.6.7** connections, DNS caching via
+  `sceNetResolverStartNtoa`, hardware entropy via `sceNetGetRandom`, single-shot CDN redirect
+  resolution, `ftruncate` preallocation, 512 KiB coalesced write buffers, atomic `.pieces`
+  bitmap resume, and automatic fallback to `libSceHttp2`.
+- **Live download speed benchmark (`main.cpp`, `web_dashboard.{hpp,cpp}`)**: added
+  `POST /api/action` `{"action":"bench_dl"}` and `/data/PS5LM/bench-dl` trigger comparing
+  12-connection `fast-tls` vs 1-connection `libSceHttp2` over 64 MiB.
+- **Host unit tests (`fast_http_test.cpp`)**: verifies URL parsing/encoding, recursive Hugging
+  Face tree parsing with split-shard grouping, loopback keep-alive/302/chunked/parallel-range
+  downloads, custom `api_port` planning, and port validation.
+
+### Fixed
+- **Get models empty right pane (`market.{hpp,cpp}`, `dashboard.{hpp,cpp}`)**:
+  - Switched Hugging Face tree listing to `/tree/main?recursive=true` so repositories storing
+    GGUFs inside subdirectories (such as `unsloth/Qwen4-35B-A3B-GGUF`) now show all quants.
+  - Grouped multi-shard split models (`-00001-of-N` .. `-0000N-of-N`) into single entries with
+    combined `total_bytes`, filtered `mmproj`/helper files when main models exist, and sorted
+    smallest-first.
+  - Fixed the silent-drop race in `Market::run()` with a serialized browse queue so opening a
+    repo while a search is finishing is never lost.
+  - Automatically opens the top repository after search and previews highlighted repos after a
+    short 0.35 s debounce (plus `Right` enters the file pane, `Left`/`Circle` returns).
+- **Automatic Fit / Won't-Fit badges in Get models (`market.{hpp,cpp}`, `dashboard.cpp`)**:
+  automatically probes visible files (early-stopping once the GGUF header + tensor table parse)
+  and displays color-coded **`FITS GPU`**, **`STRATA NVME`**, **`WON'T FIT`**, **`CHECKING`**,
+  **`QUEUED`**, or **`UNKNOWN`** badges with the exact context/cache plan or reason.
+
 ## [0.10.8]
 
 ### Fixed

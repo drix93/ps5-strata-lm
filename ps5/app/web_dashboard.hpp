@@ -41,6 +41,7 @@ struct WebCommand {
         install_update,
         press,
         screenshot,
+        bench_dl,
     } kind = Kind::none;
     bool        bool_val = false;
     std::string text;

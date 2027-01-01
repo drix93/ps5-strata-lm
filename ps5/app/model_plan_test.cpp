@@ -379,6 +379,38 @@ void run_synthetic_tests(double budget) {
         big.key_length = big.value_length = 128;
         assert(!ps5lm::plan_model(big, budget).fits);
     }
+
+    // 10. Custom api_port wired into both Path 1 (full GPU) and Path 2 (Strata NVMe).
+    {
+        ps5lm::ModelInfo m1;
+        m1.ok = true;
+        m1.file_name = "gemma-4-E4B_q4_0-it.gguf";
+        m1.arch = "gemma4";
+        m1.file_bytes = static_cast<uint64_t>(4.8 * 1073741824.0);
+        m1.n_layer = 32;
+        m1.n_head_kv = 4;
+        m1.key_length = m1.value_length = 256;
+        const ps5lm::Plan p1 = ps5lm::plan_model(m1, budget, 65536, nullptr, 11434);
+        assert(p1.fits && !p1.strata_moe);
+        assert(has_arg_pair(p1.args, "--port", "11434"));
+
+        ps5lm::ModelInfo m2;
+        m2.ok = true;
+        m2.parsed_tensors = true;
+        m2.file_name = "Qwen3.6-35B-A3B-UD-Q3_K_XL.gguf";
+        m2.arch = "qwen35moe";
+        m2.n_layer = 40;
+        m2.n_head_kv = 2;
+        m2.key_length = m2.value_length = 256;
+        m2.full_attn_every = 4;
+        m2.n_expert = 256;
+        m2.resident_bytes = static_cast<uint64_t>(2.0 * 1073741824.0);
+        m2.trunk_expert_bytes = static_cast<uint64_t>(13.5 * 1073741824.0);
+        m2.file_bytes = m2.resident_bytes + m2.trunk_expert_bytes;
+        const ps5lm::Plan p2 = ps5lm::plan_model(m2, budget, 65536, nullptr, 8085);
+        assert(p2.fits && p2.strata_moe);
+        assert(has_arg_pair(p2.args, "--port", "8085"));
+    }
 }
 
 }  // namespace

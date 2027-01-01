@@ -24,6 +24,10 @@ bool valid_ctx_cap(uint32_t v) {
     return false;
 }
 
+bool valid_port(int64_t p) {
+    return p >= 1024 && p <= 65535;
+}
+
 }  // namespace
 
 Settings load_settings(const char * path) {
@@ -48,6 +52,17 @@ Settings load_settings(const char * path) {
     s.debug_report_seen = j.value("debug_report_seen", s.debug_report_seen);
     s.auto_sleep_screen = j.value("auto_sleep_screen", s.auto_sleep_screen);
     s.headless      = j.value("headless", s.headless);
+    if (j.contains("api_port") && (j["api_port"].is_number_integer() || j["api_port"].is_number_unsigned())) {
+        const int64_t p = j["api_port"].get<int64_t>();
+        s.api_port = valid_port(p) ? static_cast<uint16_t>(p) : uint16_t(8081);
+    }
+    if (j.contains("web_port") && (j["web_port"].is_number_integer() || j["web_port"].is_number_unsigned())) {
+        const int64_t p = j["web_port"].get<int64_t>();
+        s.web_port = valid_port(p) ? static_cast<uint16_t>(p) : uint16_t(8082);
+    }
+    if (s.api_port == s.web_port) {
+        s.web_port = (s.api_port == 8082) ? uint16_t(8083) : uint16_t(8082);
+    }
     return s;
 }
 
@@ -58,6 +73,7 @@ bool save_settings(const char * path, const Settings & s) {
         { "scratch_limit_gib", s.scratch_limit_gib }, { "download_dir", s.download_dir },
         { "kernel_log", s.kernel_log }, { "debug_report_seen", s.debug_report_seen },
         { "auto_sleep_screen", s.auto_sleep_screen }, { "headless", s.headless },
+        { "api_port", s.api_port }, { "web_port", s.web_port },
     };
     std::ofstream out(path);
     out << j.dump(2) << "\n";
@@ -65,9 +81,13 @@ bool save_settings(const char * path, const Settings & s) {
 }
 
 bool apply_settings_json_patch(Settings & s, const std::string & patch_json,
-                               bool & headless_changed, bool & planner_changed) {
+                               bool & headless_changed, bool & planner_changed,
+                               bool * ports_changed) {
     headless_changed = false;
     planner_changed  = false;
+    if (ports_changed) {
+        *ports_changed = false;
+    }
     const nlohmann::json j = nlohmann::json::parse(patch_json, nullptr, false);
     if (!j.is_object()) {
         return false;
@@ -96,6 +116,31 @@ bool apply_settings_json_patch(Settings & s, const std::string & patch_json,
         if (raw < 1 || raw > 100) {
             return false;
         }
+    }
+    uint16_t next_api_port = s.api_port;
+    uint16_t next_web_port = s.web_port;
+    if (j.contains("api_port")) {
+        if (!j["api_port"].is_number_unsigned() && !j["api_port"].is_number_integer()) {
+            return false;
+        }
+        const int64_t raw = j["api_port"].get<int64_t>();
+        if (!valid_port(raw)) {
+            return false;
+        }
+        next_api_port = static_cast<uint16_t>(raw);
+    }
+    if (j.contains("web_port")) {
+        if (!j["web_port"].is_number_unsigned() && !j["web_port"].is_number_integer()) {
+            return false;
+        }
+        const int64_t raw = j["web_port"].get<int64_t>();
+        if (!valid_port(raw)) {
+            return false;
+        }
+        next_web_port = static_cast<uint16_t>(raw);
+    }
+    if (next_api_port == next_web_port) {
+        return false;
     }
 
     const Settings before = s;
@@ -132,9 +177,14 @@ bool apply_settings_json_patch(Settings & s, const std::string & patch_json,
     if (j.contains("headless") && j["headless"].is_boolean()) {
         s.headless = j["headless"].get<bool>();
     }
+    s.api_port = next_api_port;
+    s.web_port = next_web_port;
 
     headless_changed = (s.headless != before.headless);
     planner_changed  = (s.ctx_cap != before.ctx_cap || s.kv_type != before.kv_type);
+    if (ports_changed) {
+        *ports_changed = (s.api_port != before.api_port || s.web_port != before.web_port);
+    }
     return true;
 }
 

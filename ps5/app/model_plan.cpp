@@ -488,7 +488,7 @@ const Preset * find_preset(const ModelInfo & m) {
     return nullptr;
 }
 
-Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const char * kv_force) {
+Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const char * kv_force, uint16_t api_port) {
     Plan p;
     const Preset * preset = find_preset(m);
     if (preset && preset->max_ctx) {
@@ -646,7 +646,7 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
             "-c", std::to_string(p.ctx), "-fa", "on", "-ctk", p.kv_type, "-ctv", p.kv_type,
             "-b", "256", "-ub", "32", "-np", "1",
             "-ctxcp", "1", "-cram", "0",
-            "--host", "0.0.0.0", "--port", "8081" });
+            "--host", "0.0.0.0", "--port", std::to_string(api_port) });
         if (!m.expert_profile_load.empty()) {
             p.args.insert(p.args.end(), { "--moe-cache-profile", m.expert_profile_load });
         }
@@ -667,7 +667,7 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
             "-c", std::to_string(p.ctx), "-fa", "on", "-ctk", p.kv_type, "-ctv", p.kv_type,
             "-b", "256", "-ub", "64", "-np", "1",
             "-ctxcp", "1", "-cram", "0",
-            "--host", "0.0.0.0", "--port", "8081" });
+            "--host", "0.0.0.0", "--port", std::to_string(api_port) });
     }
 
     if (p.use_mtp) {

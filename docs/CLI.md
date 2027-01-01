@@ -1,6 +1,6 @@
 # Using PS5LM Strata (`PPSA99582`) from Coding Tools
 
-PS5LM Strata's `llama-server` serves three APIs on **port `8081`** (and the Remote Pulse web dashboard runs on **port `8082`**), letting your PC coding harnesses offload chat/inference completely off your PC's GPU VRAM:
+PS5LM Strata's `llama-server` serves three APIs on **port `8081` by default** (and the Remote Pulse web dashboard runs on **port `8082` by default**). Both ports can be changed anytime in **Settings > Network** on the TV or the **Network & Ports** card on the web dashboard (persisted in `/data/PS5LM/settings.json`). This lets your PC coding harnesses offload chat/inference completely off your PC's GPU VRAM:
 
 | API | Path | Used by |
 |---|---|---|

@@ -87,17 +87,21 @@ int main() {
     assert(j["model"]["moe_hits"] == 93634);
     assert(j["settings"]["auto_sleep_screen"] == true);
     assert(j["settings"]["headless"] == false);
+    assert(j["settings"]["api_port"] == 8081);
+    assert(j["settings"]["web_port"] == 8082);
     assert(j["models"].size() == 1);
     assert(j["models"][0]["current"] == true);
 
     // Valid patch updating headless and ctx_cap.
     bool headless_changed = false;
     bool planner_changed  = false;
+    bool ports_changed    = false;
     assert(ps5lm::apply_settings_json_patch(
         s, R"({"headless":true,"ctx_cap":32768,"kv_type":"q4_0","auto_sleep_screen":false})",
-        headless_changed, planner_changed));
+        headless_changed, planner_changed, &ports_changed));
     assert(headless_changed == true);
     assert(planner_changed == true);
+    assert(ports_changed == false);
     assert(s.headless == true);
     assert(s.ctx_cap == 32768);
     assert(s.kv_type == "q4_0");
@@ -106,24 +110,55 @@ int main() {
     // No-op patch leaves flags false.
     assert(ps5lm::apply_settings_json_patch(
         s, R"({"headless":true,"ctx_cap":32768,"kv_type":"q4_0"})",
-        headless_changed, planner_changed));
-    assert(!headless_changed && !planner_changed);
+        headless_changed, planner_changed, &ports_changed));
+    assert(!headless_changed && !planner_changed && !ports_changed);
+
+    // Valid port patch sets ports_changed.
+    assert(ps5lm::apply_settings_json_patch(
+        s, R"({"api_port":8085,"web_port":8086})",
+        headless_changed, planner_changed, &ports_changed));
+    assert(ports_changed == true);
+    assert(s.api_port == 8085 && s.web_port == 8086);
+
+    // No-op port patch leaves ports_changed false.
+    assert(ps5lm::apply_settings_json_patch(
+        s, R"({"api_port":8085,"web_port":8086})",
+        headless_changed, planner_changed, &ports_changed));
+    assert(!ports_changed);
+
+    // Reject out-of-range and colliding ports without mutating s.
+    assert(!ps5lm::apply_settings_json_patch(
+        s, R"({"api_port":80})",
+        headless_changed, planner_changed, &ports_changed));
+    assert(s.api_port == 8085 && s.web_port == 8086);
+    assert(!ps5lm::apply_settings_json_patch(
+        s, R"({"web_port":70000})",
+        headless_changed, planner_changed, &ports_changed));
+    assert(s.api_port == 8085 && s.web_port == 8086);
+    assert(!ps5lm::apply_settings_json_patch(
+        s, R"({"api_port":8086})",
+        headless_changed, planner_changed, &ports_changed));
+    assert(s.api_port == 8085 && s.web_port == 8086);
+    assert(!ps5lm::apply_settings_json_patch(
+        s, R"({"api_port":9000,"web_port":9000})",
+        headless_changed, planner_changed, &ports_changed));
+    assert(s.api_port == 8085 && s.web_port == 8086);
 
     // Invalid kv_type rejected without mutation.
     assert(!ps5lm::apply_settings_json_patch(
         s, R"({"headless":false,"kv_type":"q2_0"})",
-        headless_changed, planner_changed));
+        headless_changed, planner_changed, &ports_changed));
     assert(s.headless == true);
     assert(s.kv_type == "q4_0");
 
     // Invalid ctx_cap rejected without mutation.
     assert(!ps5lm::apply_settings_json_patch(
         s, R"({"ctx_cap":12345})",
-        headless_changed, planner_changed));
+        headless_changed, planner_changed, &ports_changed));
     assert(s.ctx_cap == 32768);
 
     // Invalid JSON rejected.
-    assert(!ps5lm::apply_settings_json_patch(s, "{bad", headless_changed, planner_changed));
+    assert(!ps5lm::apply_settings_json_patch(s, "{bad", headless_changed, planner_changed, &ports_changed));
 
     std::puts("web_dashboard_test: ok");
     return 0;

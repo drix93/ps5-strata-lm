@@ -251,11 +251,13 @@ std::string local_address() {
     return ip == "0.0.0.0" ? std::string() : ip;
 }
 
-void StatsCollector::start(int port) {
+void StatsCollector::start(int port, int web_port) {
     port_ = port;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         live_.cpus = usable_cpus();
+        live_.api_port = static_cast<uint16_t>(port);
+        live_.web_port = static_cast<uint16_t>(web_port);
         const std::string ip = local_address();
         live_.address = (ip.empty() ? std::string("<console IP>") : ip) + ":" + std::to_string(port);
     }

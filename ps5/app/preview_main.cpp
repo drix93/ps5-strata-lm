@@ -211,6 +211,7 @@ int main(int argc, char ** argv) {
         ps5lm::MarketFile f;
         f.name = fnames[i];
         f.bytes = (uint64_t) (fsz[i] * 1073741824.0);
+        f.total_bytes = f.bytes;
         f.fits = ffits[i];
         f.plan = fplans[i];
         mv.repos[0].files.push_back(f);

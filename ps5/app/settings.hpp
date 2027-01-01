@@ -23,6 +23,8 @@ struct Settings {
     bool        debug_report_seen = false;  // the first debug report's popup was confirmed
     bool        auto_sleep_screen = false;  // blank TV automatically while generating
     bool        headless = false;   // skip TV OpenGL display on boot to reclaim ~420 MiB GDDR6
+    uint16_t    api_port = 8081;    // llama-server HTTP API & web chat port
+    uint16_t    web_port = 8082;    // Remote Pulse web dashboard port
 
     bool operator==(const Settings &) const = default;
 };
@@ -30,6 +32,7 @@ struct Settings {
 Settings load_settings(const char * path);
 bool     save_settings(const char * path, const Settings & s);
 bool     apply_settings_json_patch(Settings & s, const std::string & patch_json,
-                                   bool & headless_changed, bool & planner_changed);
+                                   bool & headless_changed, bool & planner_changed,
+                                   bool * ports_changed = nullptr);
 
 }  // namespace ps5lm

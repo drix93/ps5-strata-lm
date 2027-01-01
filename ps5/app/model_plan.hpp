@@ -92,7 +92,8 @@ struct Plan {
 
 // budget_gib: device memory free before loading (the app reads it from ggml).
 // kv_force: one cache type ("f16", "q8_0", "q4_0") instead of the best that fits.
-Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap = 65536, const char * kv_force = nullptr);
+Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap = 65536, const char * kv_force = nullptr,
+                uint16_t api_port = 8081);
 
 // Every .gguf in the given folders (not recursive), sorted by name. Split
 // files are listed by their first part only.

@@ -43,6 +43,7 @@
 #include <GL/glcorearb.h>
 
 #include "dashboard.hpp"
+#include "fast_http.hpp"
 #include "fetch.hpp"
 #include "market.hpp"
 #include "display.hpp"
@@ -107,8 +108,8 @@ using namespace ps5lm;
 // The file tools only: a title cannot start processes (no shell command).
 constexpr const char * kTools       = "read_file,write_file,edit_file,file_glob_search,grep_search,get_info";
 constexpr const char * kAssets      = "/app0/assets";
-constexpr int          kPort        = 8081;
-constexpr int          kWebPort     = 8082;
+uint16_t               g_active_api_port = 8081;
+uint16_t               g_active_web_port = 8082;
 
 // The app's folder: /data/PS5LM once the HEN opens /data to the title, else
 // its own /download0 (a 256 MiB image: room for the state, not for models).
@@ -186,6 +187,136 @@ void probe_fetch(std::string url) {
     std::printf("ps5lm-app: fetch %s: status %d, length %lld, %llu bytes in %.1f s (%.2f MB/s)%s%s\n", url.c_str(),
                 r.status, (long long) r.length, (unsigned long long) r.bytes, r.seconds,
                 r.seconds > 0 ? r.bytes / 1e6 / r.seconds : 0.0, r.error.empty() ? "" : ", ", r.error.c_str());
+}
+
+void probe_bench_dl(std::string url_in) {
+    constexpr uint64_t kBytes = 64ull << 20;  // 64 MiB
+    constexpr uint64_t kPiece = 8ull << 20;   // 8 MiB
+    constexpr int      kConns = 12;
+    const std::string url = url_in.empty()
+        ? std::string("https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/resolve/main/Qwen3.8-27B-UD-Q2_K_XL.gguf")
+        : url_in;
+    const std::string tmp = kDir + "/bench-dl.tmp";
+    std::printf("ps5lm-app: bench-dl: starting 64 MiB benchmark on %s\n", url.c_str());
+
+    // 1) FastHttpClient (12 parallel mbedTLS connections, 8 MiB pieces, CDN resolved once)
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        std::string rerr;
+        FastHttpClient resolver;
+        const std::string cdn = resolver.resolve_url(url, nullptr, &rerr, 20);
+        if (cdn.empty()) {
+            std::printf("ps5lm-app: bench-dl: fast-tls resolve failed: %s\n", rerr.c_str());
+        } else {
+            const int fd = open(tmp.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0666);
+            if (fd >= 0) {
+                (void) ftruncate(fd, static_cast<off_t>(kBytes));
+            }
+            std::atomic<uint64_t> total_bytes{ 0 };
+            std::atomic<int> next_piece{ 0 };
+            std::atomic<int> failed{ 0 };
+            const int pieces = static_cast<int>(kBytes / kPiece);
+            std::vector<pthread_t> tids;
+            struct Ctx {
+                int fd;
+                const std::string * cdn;
+                std::atomic<uint64_t> * total_bytes;
+                std::atomic<int> * next_piece;
+                std::atomic<int> * failed;
+                int pieces;
+            } ctx{ fd, &cdn, &total_bytes, &next_piece, &failed, pieces };
+            auto entry = [](void * arg) -> void * {
+                Ctx * c = static_cast<Ctx *>(arg);
+                FastHttpClient cli;
+                std::vector<char> wbuf(512u * 1024u);
+                for (;;) {
+                    const int k = c->next_piece->fetch_add(1);
+                    if (k >= c->pieces) break;
+                    const uint64_t off = static_cast<uint64_t>(k) * kPiece;
+                    char range[64];
+                    std::snprintf(range, sizeof(range), "bytes=%llu-%llu",
+                                  static_cast<unsigned long long>(off),
+                                  static_cast<unsigned long long>(off + kPiece - 1));
+                    uint64_t got = 0;
+                    size_t wused = 0;
+                    auto flush = [&]() {
+                        if (wused == 0 || c->fd < 0) return;
+                        pwrite(c->fd, wbuf.data(), wused, static_cast<off_t>(off + got - wused));
+                        wused = 0;
+                    };
+                    const FastResponse r = cli.request(*c->cdn, range, [&](const char * p, size_t n) {
+                        size_t pos = 0;
+                        while (pos < n) {
+                            const size_t take = std::min(wbuf.size() - wused, n - pos);
+                            std::memcpy(wbuf.data() + wused, p + pos, take);
+                            wused += take;
+                            got += take;
+                            pos += take;
+                            if (wused == wbuf.size()) flush();
+                        }
+                        return true;
+                    }, 25);
+                    flush();
+                    c->total_bytes->fetch_add(got);
+                    if (r.status != 206 || got != kPiece) {
+                        c->failed->fetch_add(1);
+                        if (!r.error.empty()) {
+                            std::printf("ps5lm-app: bench-dl: fast-tls piece %d err: HTTP %d %s\n", k, r.status, r.error.c_str());
+                        }
+                    }
+                }
+                return nullptr;
+            };
+            const int nw = std::min(kConns, pieces);
+            for (int i = 0; i < nw; ++i) {
+                pthread_t tid{};
+                pthread_attr_t attr;
+                pthread_attr_init(&attr);
+                pthread_attr_setstacksize(&attr, 256u * 1024u);
+                if (pthread_create(&tid, &attr, entry, &ctx) == 0) {
+                    tids.push_back(tid);
+                }
+                pthread_attr_destroy(&attr);
+            }
+            for (pthread_t t : tids) {
+                pthread_join(t, nullptr);
+            }
+            if (fd >= 0) {
+                fsync(fd);
+                close(fd);
+            }
+            unlink(tmp.c_str());
+            const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            const uint64_t got = total_bytes.load();
+            std::printf("ps5lm-app: bench-dl: fast-tls x%d: %llu bytes in %.2f s (%.2f MB/s, failed=%d)\n",
+                        nw, static_cast<unsigned long long>(got), s, s > 0 ? got / 1e6 / s : 0.0, failed.load());
+        }
+    }
+
+    // 2) Baseline libSceHttp2 (1 connection, 64 MiB)
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        char range[64];
+        std::snprintf(range, sizeof(range), "bytes=0-%llu", static_cast<unsigned long long>(kBytes - 1));
+        const int fd = open(tmp.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0666);
+        uint64_t got = 0;
+        const FetchResult r = https_get(url, range, [&](const char * p, size_t n) {
+            if (fd >= 0) {
+                (void) write(fd, p, n);
+            }
+            got += n;
+            return got < kBytes;
+        });
+        if (fd >= 0) {
+            close(fd);
+        }
+        unlink(tmp.c_str());
+        const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        std::printf("ps5lm-app: bench-dl: libSceHttp2 x1: %llu bytes in %.2f s (%.2f MB/s, status=%d%s%s)\n",
+                    static_cast<unsigned long long>(got), s, s > 0 ? got / 1e6 / s : 0.0,
+                    r.status, r.error.empty() ? "" : ", ", r.error.c_str());
+    }
+    std::printf("ps5lm-app: bench-dl: done\n");
 }
 
 // Probe: how fast the app can write, by method and place, fsync included
@@ -476,7 +607,8 @@ std::string write_debug_report(const Live & live, const std::string & data, bool
     }
     section("payloads (listening on this console)");
     for (const auto & [port, name] : { std::pair{ 2121, "ftpsrv" }, { 3232, "klogsrv" }, { 9021, "elfldr" },
-                                       { 9100, "ps5-exporter" }, { kPort, "llama-server" } }) {
+                                       { 9100, "ps5-exporter" }, { (int) g_active_api_port, "llama-server" },
+                                       { (int) g_active_web_port, "web-dashboard" } }) {
         out << port << " " << name << ": " << (port_open(port) ? "open" : "closed") << "\n";
     }
     section("server");
@@ -743,7 +875,7 @@ struct Models {
                 rows.push_back(row);
                 continue;
             }
-            const Plan p = plan_model(m, budget_gib, settings.ctx_cap, kv);
+            const Plan p = plan_model(m, budget_gib, settings.ctx_cap, kv, settings.api_port);
             const Preset * pre = find_preset(m);
             row.arch = m.arch;
             row.plan = p.why;
@@ -768,7 +900,7 @@ struct Models {
     // The arguments for a model: the planner's, or app-args.txt's verbatim.
     std::vector<std::string> args_for(const std::string & path, Live & model_part) {
         const ModelInfo m = read_model_info(path);
-        const Plan p = plan_model(m, budget_gib, settings.ctx_cap, kv_force());
+        const Plan p = plan_model(m, budget_gib, settings.ctx_cap, kv_force(), settings.api_port);
         const Preset * pre = find_preset(m);
         model_part.model_label = base_name(path);
         model_part.model_file  = path;
@@ -1151,6 +1283,8 @@ int main(int, char **) {
     // OpenGL UI and return ~420 MiB of direct GDDR6 to the Strata MoE cache.
     Models models;
     models.settings = load_settings(kSettings.c_str());
+    g_active_api_port = models.settings.api_port;
+    g_active_web_port = models.settings.web_port;
     if (unlink("/data/PS5LM/wake-tv") == 0 || unlink("/data/ps5-drive/wake-tv") == 0) {
         if (models.settings.headless) {
             models.settings.headless = false;
@@ -1169,8 +1303,8 @@ int main(int, char **) {
     bool ui_ok = false;
     if (models.settings.headless) {
         sceSystemServiceHideSplashScreen();
-        std::printf("ps5lm-app: headless boot active (skipped TV OpenGL UI, web dashboard on port %d; press Options on controller to restore TV UI)\n",
-                    kWebPort);
+        std::printf("ps5lm-app: headless boot active (skipped TV OpenGL UI, web dashboard on port %u; press Options on controller to restore TV UI)\n",
+                    static_cast<unsigned>(g_active_web_port));
     } else {
         if (!display.open(1920, 1080)) {
             std::printf("ps5lm-app: no display\n");
@@ -1206,8 +1340,19 @@ int main(int, char **) {
             models.settings.download_dir = kModels;  // the only place a sandboxed title can write
         }
     }
+    std::vector<std::string> args = read_lines(kArgs.c_str());
+    if (!args.empty()) {
+        for (size_t i = 0; i + 1 < args.size(); ++i) {
+            if (args[i] == "--port") {
+                const long p = std::strtol(args[i + 1].c_str(), nullptr, 10);
+                if (p >= 1024 && p <= 65535) {
+                    g_active_api_port = static_cast<uint16_t>(p);
+                }
+            }
+        }
+    }
     StatsCollector stats;
-    stats.start(kPort);
+    stats.start(g_active_api_port, g_active_web_port);
     models.scan(stats);
 
     std::string last_debug_note = "Logs, settings and the console's state in one file";
@@ -1224,7 +1369,7 @@ int main(int, char **) {
     WebDashboard web_dash;
     web_dash.set_notes(get_ioprobe_note(), last_debug_note);
     web_dash.set_update(updater.snapshot());
-    web_dash.start(kWebPort, kPort, [&] { return stats.snapshot(); }, kLog, kLlamaLog, models.settings,
+    web_dash.start(g_active_web_port, g_active_api_port, [&] { return stats.snapshot(); }, kLog, kLlamaLog, models.settings,
                    { ui_ok, false, models.settings.auto_sleep_screen, models.settings.headless });
 
     // Which model: app-args.txt verbatim, else model.txt, which the library
@@ -1232,7 +1377,6 @@ int main(int, char **) {
     // once, else the default model when Settings asks for it at launch. A
     // plain launch otherwise loads nothing and opens the library.
     Live model_part;
-    std::vector<std::string> args = read_lines(kArgs.c_str());
     std::string path;
     if (!args.empty()) {
         const auto m = std::find(args.begin(), args.end(), "-m");
@@ -1290,6 +1434,7 @@ int main(int, char **) {
 
     Market    market;
     market.start(models.budget_gib);
+    market.set_plan_limits(models.settings.ctx_cap, models.settings.kv_type);
     int  saved_seen = 0;  // downloads finished, as last seen
     if (dash && sandboxed && read_lines(kStorageChoice).empty()) {
         const long mib = std::strtol(param_field("downloadDataSize").c_str(), nullptr, 10);
@@ -1548,9 +1693,25 @@ int main(int, char **) {
             save_settings(kSettings.c_str(), models.settings);
             web_dash.set_settings(models.settings);
             if (was.ctx_cap != models.settings.ctx_cap || was.kv_type != models.settings.kv_type) {
+                market.set_plan_limits(models.settings.ctx_cap, models.settings.kv_type);
                 models.rescan(stats);
             }
             std::printf("ps5lm-app: settings saved\n");
+        } else if (req.kind == Dashboard::Request::restart_ports) {
+            save_settings(kSettings.c_str(), models.settings);
+            web_dash.set_settings(models.settings);
+            std::ofstream(kChoice) << (models.running.empty() ? std::string("none") : models.running) << "\n";
+            std::printf("ps5lm-app: restarting for ports api=%u web=%u\n",
+                        static_cast<unsigned>(models.settings.api_port),
+                        static_cast<unsigned>(models.settings.web_port));
+            if (dash) {
+                char msg[96];
+                std::snprintf(msg, sizeof(msg), "Restarting on API :%u, Web :%u",
+                              static_cast<unsigned>(models.settings.api_port),
+                              static_cast<unsigned>(models.settings.web_port));
+                dash->set_busy("Applying new ports", msg);
+            }
+            restart_at = n + (ui_ok ? 3 : 1);
         } else if (req.kind == Dashboard::Request::sleep_screen) {
             manual_screen_sleep = true;
         } else if (req.kind == Dashboard::Request::check_update) {
@@ -1586,7 +1747,8 @@ int main(int, char **) {
                 case WebCommand::Kind::set_settings: {
                     bool headless_changed = false;
                     bool planner_changed  = false;
-                    if (apply_settings_json_patch(models.settings, wcmd.text, headless_changed, planner_changed)) {
+                    bool ports_changed    = false;
+                    if (apply_settings_json_patch(models.settings, wcmd.text, headless_changed, planner_changed, &ports_changed)) {
                         save_settings(kSettings.c_str(), models.settings);
                         g_klog.enable(models.settings.kernel_log);
                         if (dash) {
@@ -1594,17 +1756,31 @@ int main(int, char **) {
                         }
                         web_dash.set_settings(models.settings);
                         if (planner_changed) {
+                            market.set_plan_limits(models.settings.ctx_cap, models.settings.kv_type);
                             models.rescan(stats, ui_ok && !screen_is_black);
                         }
-                        if (headless_changed) {
+                        if (headless_changed || ports_changed) {
                             manual_screen_sleep = false;
                             screen_is_black = false;
                             std::ofstream(kChoice) << (models.running.empty() ? std::string("none") : models.running) << "\n";
-                            std::printf("ps5lm-app: web requested headless=%d; restarting\n", models.settings.headless ? 1 : 0);
-                            if (dash) {
-                                dash->set_busy(models.settings.headless ? "Switching to headless boot" : "Restoring TV dashboard",
-                                               models.settings.headless ? "Restarting without TV OpenGL UI; manage at :8082"
-                                                                        : "Restarting with TV OpenGL UI");
+                            if (ports_changed) {
+                                std::printf("ps5lm-app: web requested ports api=%u web=%u; restarting\n",
+                                            static_cast<unsigned>(models.settings.api_port),
+                                            static_cast<unsigned>(models.settings.web_port));
+                                if (dash) {
+                                    char msg[96];
+                                    std::snprintf(msg, sizeof(msg), "Restarting on API :%u, Web :%u",
+                                                  static_cast<unsigned>(models.settings.api_port),
+                                                  static_cast<unsigned>(models.settings.web_port));
+                                    dash->set_busy("Applying new ports", msg);
+                                }
+                            } else {
+                                std::printf("ps5lm-app: web requested headless=%d; restarting\n", models.settings.headless ? 1 : 0);
+                                if (dash) {
+                                    dash->set_busy(models.settings.headless ? "Switching to headless boot" : "Restoring TV dashboard",
+                                                   models.settings.headless ? "Restarting without TV OpenGL UI; manage via Web dashboard"
+                                                                            : "Restarting with TV OpenGL UI");
+                                }
                             }
                             restart_at = n + (ui_ok ? 3 : 1);
                         }
@@ -1666,6 +1842,9 @@ int main(int, char **) {
                 case WebCommand::Kind::screenshot:
                     web_screenshot_req = true;
                     break;
+                case WebCommand::Kind::bench_dl:
+                    std::thread(probe_bench_dl, wcmd.text).detach();
+                    break;
                 default:
                     break;
             }
@@ -1676,9 +1855,10 @@ int main(int, char **) {
             case Dashboard::Request::market_open: market.open_repo(req.repo); break;
             case Dashboard::Request::market_plan: market.plan_file(req.repo, req.file); break;
             case Dashboard::Request::market_download: {
-                MarketJob job;
-                if (market.job(req.repo, req.file, req.path.empty() ? models.settings.download_dir : req.path, &job)) {
-                    market.enqueue(job, free_gib(job.dir));
+                std::vector<MarketJob> jlist;
+                const std::string dir = req.path.empty() ? models.settings.download_dir : req.path;
+                if (market.jobs(req.repo, req.file, dir, &jlist)) {
+                    market.enqueue_all(jlist, free_gib(dir));
                 }
                 break;
             }
@@ -1688,11 +1868,12 @@ int main(int, char **) {
             case Dashboard::Request::market_download_unload: {
                 // Unload by restarting (as the library does); the queue,
                 // saved to disk, starts the download in the new process.
-                MarketJob job;
-                if (market.job(req.repo, req.file, req.path.empty() ? models.settings.download_dir : req.path, &job) &&
-                    market.enqueue(job, free_gib(job.dir))) {
+                std::vector<MarketJob> jlist;
+                const std::string dir = req.path.empty() ? models.settings.download_dir : req.path;
+                if (market.jobs(req.repo, req.file, dir, &jlist) &&
+                    market.enqueue_all(jlist, free_gib(dir))) {
                     std::ofstream(kChoice) << "none\n";
-                    std::printf("ps5lm-app: restarting to download %s/%s without a model\n", job.repo.c_str(), job.file.c_str());
+                    std::printf("ps5lm-app: restarting to download %s/%s without a model\n", jlist[0].repo.c_str(), jlist[0].file.c_str());
                     if (dash) {
                         dash->set_busy("Unloading " + base_name(models.running), "The app restarts without it, then the download starts");
                     }
@@ -1729,6 +1910,8 @@ int main(int, char **) {
                 std::thread(probe_fetch, u).detach();
             } else if (!take_request_file((kDir + "/bench-write").c_str()).empty()) {
                 std::thread(probe_write).detach();
+            } else if (std::string b = take_request_file((kDir + "/bench-dl").c_str()); !b.empty()) {
+                std::thread(probe_bench_dl, b == "-" ? std::string() : b).detach();
             } else if (std::string q = take_request_file((kDir + "/search").c_str()); !q.empty()) {
                 market.search(q == "-" ? std::string() : q);  // a query typed on the PC
             }

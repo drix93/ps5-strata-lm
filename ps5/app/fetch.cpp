@@ -32,9 +32,38 @@ namespace ps5lm {
 namespace {
 
 std::mutex g_init;
+int        g_net_pool = -1;
 int        g_template = -1;
 int        g_http = -1;
+std::string g_net_error;
 std::string g_init_error;
+
+int ps5_net_pool_locked(std::string * error) {
+    if (g_net_pool >= 0) {
+        return g_net_pool;
+    }
+    if (!g_net_error.empty()) {
+        if (error) {
+            *error = g_net_error;
+        }
+        return -1;
+    }
+    char text[96];
+    int net = -1;
+    if (int rc = sceNetInit(); rc < 0) {
+        std::snprintf(text, sizeof(text), "sceNetInit 0x%x", rc);
+    } else if ((net = sceNetPoolCreate("ps5lm-fetch", 256 * 1024, 0)) < 0) {
+        std::snprintf(text, sizeof(text), "sceNetPoolCreate 0x%x", net);
+    } else {
+        g_net_pool = net;
+        return g_net_pool;
+    }
+    g_net_error = text;
+    if (error) {
+        *error = text;
+    }
+    return -1;
+}
 
 // The libraries once per process; their contexts live as long as it does.
 bool init(std::string * error) {
@@ -47,12 +76,13 @@ bool init(std::string * error) {
         return false;
     }
     char text[96];
-    int net = -1, ssl = -1, http = -1;
-    if (int rc = sceNetInit(); rc < 0) {
-        std::snprintf(text, sizeof(text), "sceNetInit 0x%x", rc);
-    } else if ((net = sceNetPoolCreate("ps5lm-fetch", 128 * 1024, 0)) < 0) {
-        std::snprintf(text, sizeof(text), "sceNetPoolCreate 0x%x", net);
-    } else if ((ssl = sceSslInit(512 * 1024)) < 0) {
+    int net = ps5_net_pool_locked(error);
+    if (net < 0) {
+        g_init_error = *error;
+        return false;
+    }
+    int ssl = -1, http = -1;
+    if ((ssl = sceSslInit(512 * 1024)) < 0) {
         std::snprintf(text, sizeof(text), "sceSslInit 0x%x", ssl);
     } else if ((http = sceHttp2Init(net, ssl, 512 * 1024, 4)) < 0) {  // more requests or pool: refused, 0x817b121c
         std::snprintf(text, sizeof(text), "sceHttp2Init 0x%x", http);
@@ -99,12 +129,91 @@ std::string location(int req) {
 
 }  // namespace
 
+int ps5_net_pool(std::string * error) {
+    std::lock_guard<std::mutex> lock(g_init);
+    return ps5_net_pool_locked(error);
+}
+
 int https_template() {
     std::string error;
     if (!init(&error)) {
         return -1;
     }
     return sceHttp2CreateTemplate(g_http, "PS5LM/1.0", 3, 1);
+}
+
+std::string https_resolve_redirect(const std::string & url_in, int64_t * content_length, std::string * error) {
+    std::string err;
+    if (!init(&err)) {
+        if (error) *error = err;
+        return {};
+    }
+    std::string url = url_in;
+    char text[160];
+    for (int hop = 0; hop < 6; ++hop) {
+        const int req = sceHttp2CreateRequestWithURL(g_template, "GET", url.c_str(), 0);
+        if (req < 0) {
+            std::snprintf(text, sizeof(text), "sceHttp2CreateRequestWithURL 0x%x", req);
+            if (error) *error = text;
+            return {};
+        }
+        sceHttp2SetAutoRedirect(req, 0);
+        sceHttp2SetConnectTimeOut(req, 20u * 1000 * 1000);
+        sceHttp2SetRecvTimeOut(req, 20u * 1000 * 1000);
+        sceHttp2AddRequestHeader(req, "Range", "bytes=0-0", 0);
+        if (int rc = sceHttp2SendRequest(req, nullptr, 0); rc < 0) {
+            std::snprintf(text, sizeof(text), "sceHttp2SendRequest 0x%x", rc);
+            if (error) *error = text;
+            sceHttp2DeleteRequest(req);
+            return {};
+        }
+        int status = -1;
+        sceHttp2GetStatusCode(req, &status);
+        if (status >= 300 && status < 400) {
+            const std::string next = location(req);
+            sceHttp2DeleteRequest(req);
+            if (next.empty()) {
+                if (error) *error = "redirect without a Location";
+                return {};
+            }
+            url = next.rfind("http", 0) == 0 ? next : url.substr(0, url.find('/', url.find("//") + 2)) + next;
+            continue;
+        }
+        if (content_length) {
+            char * headers = nullptr;
+            size_t size = 0;
+            *content_length = -1;
+            if (sceHttp2GetAllResponseHeaders(req, &headers, &size) == 0 && headers) {
+                const std::string h(headers, size);
+                for (size_t at = 0; at < h.size();) {
+                    const size_t end = h.find('\n', at);
+                    std::string line = h.substr(at, end == std::string::npos ? std::string::npos : end - at);
+                    at = end == std::string::npos ? h.size() : end + 1;
+                    if (line.size() > 14 && strncasecmp(line.c_str(), "content-range:", 14) == 0) {
+                        const size_t slash = line.rfind('/');
+                        if (slash != std::string::npos && slash + 1 < line.size()) {
+                            const char * num = line.c_str() + slash + 1;
+                            if (*num != '*') {
+                                *content_length = std::strtoll(num, nullptr, 10);
+                            }
+                        }
+                    } else if (*content_length < 0 && status == 200 && line.size() > 15 &&
+                               strncasecmp(line.c_str(), "content-length:", 15) == 0) {
+                        *content_length = std::strtoll(line.c_str() + 15, nullptr, 10);
+                    }
+                }
+            }
+        }
+        sceHttp2DeleteRequest(req);
+        if (status == 200 || status == 206) {
+            return url;
+        }
+        std::snprintf(text, sizeof(text), "HTTP %d", status);
+        if (error) *error = text;
+        return {};
+    }
+    if (error) *error = "too many redirects";
+    return {};
 }
 
 FetchResult https_get(const std::string & url_in, const std::string & range,

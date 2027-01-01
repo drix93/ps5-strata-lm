@@ -42,6 +42,8 @@ struct ModelRow {
 struct Live {
     ServerState state = ServerState::loading;
     std::string address;     // "192.168.1.19:8081"
+    uint16_t    api_port = 8081;
+    uint16_t    web_port = 8082;
 
     // The model that runs.
     std::string model_label;
@@ -111,7 +113,7 @@ struct Live {
 // snapshot() copies everything for the frame.
 class StatsCollector {
   public:
-    void start(int port);
+    void start(int port, int web_port = 8082);
     Live snapshot();
     void set_model(const Live & model_part);   // model_* , ctx, kv_*, preset
     void set_models(const std::vector<ModelRow> & rows);

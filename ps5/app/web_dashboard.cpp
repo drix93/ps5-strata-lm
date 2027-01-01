@@ -269,6 +269,8 @@ std::string build_state_json(const Live & live, const Settings & settings,
             { "kernel_log", settings.kernel_log },
             { "auto_sleep_screen", settings.auto_sleep_screen },
             { "headless", settings.headless },
+            { "api_port", settings.api_port },
+            { "web_port", settings.web_port },
         } },
     };
     return j.dump();
@@ -579,6 +581,9 @@ void WebDashboard::handle_client(int fd) {
             cmd.text = j["key"].get<std::string>();
         } else if (action == "screenshot") {
             cmd.kind = WebCommand::Kind::screenshot;
+        } else if (action == "bench_dl") {
+            cmd.kind = WebCommand::Kind::bench_dl;
+            cmd.text = j.value("url", std::string());
         } else {
             send_json(fd, 400, "Bad Request", R"({"ok":false,"error":"unknown action"})");
             return;

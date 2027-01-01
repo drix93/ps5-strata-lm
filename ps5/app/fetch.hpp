@@ -31,4 +31,12 @@ FetchResult https_get(const std::string & url, const std::string & range,
 // at a time: four threads making theirs at once crashed the app.
 int https_template();
 
+// Shared libSceNet memory pool handle (initializes libSceNet once).
+int ps5_net_pool(std::string * error = nullptr);
+
+// Follows up to 6 redirects using libSceHttp2 Range: bytes=0-0 and returns the
+// final CDN URL (and total file length if reported).
+std::string https_resolve_redirect(const std::string & url_in, int64_t * content_length = nullptr,
+                                   std::string * error = nullptr);
+
 }  // namespace ps5lm

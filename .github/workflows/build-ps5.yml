@@ -75,7 +75,7 @@ jobs:
           (command -v magick || command -v convert)
           echo "VULKAN_SDK=${VULKAN_SDK:-unset}"
 
-      - name: Run host unit tests (model_plan_test, web_dashboard_test, updater_test)
+      - name: Run host unit tests (model_plan_test, web_dashboard_test, updater_test, fast_http_test)
         run: |
           clang++ -std=c++17 -O2 -Wall -Wextra \
             ps5/app/model_plan.cpp ps5/app/model_plan_test.cpp \
@@ -94,6 +94,11 @@ jobs:
             ps5/app/updater.cpp ps5/app/updater_test.cpp "$RUNNER_TEMP/sha256.o" \
             -o "$RUNNER_TEMP/updater_test"
           "$RUNNER_TEMP/updater_test"
+          clang++ -std=c++20 -O2 -Wall -Wextra -pthread -DPS5LM_HOST_TEST \
+            -I third_party/llama.cpp/vendor -I third_party/llama.cpp/vendor/hash -I ps5/app \
+            ps5/app/fast_http.cpp ps5/app/model_plan.cpp ps5/app/market.cpp ps5/app/fast_http_test.cpp "$RUNNER_TEMP/sha256.o" \
+            -o "$RUNNER_TEMP/fast_http_test"
+          "$RUNNER_TEMP/fast_http_test"
 
       - name: Record llama.cpp revision
         id: llama-meta
@@ -233,6 +238,13 @@ jobs:
           path: .deps/ps5-exporter-built
           key: ps5-exporter-v1-${{ runner.os }}-${{ env.PS5_EXPORTER_TAG }}-${{ env.PS5_EXPORTER_SDK_REV }}
 
+      - name: Restore mbedTLS app cache
+        id: mbedtls-app-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .deps/mbedtls-app
+          key: mbedtls-app-v1-${{ runner.os }}-${{ hashFiles('scripts/build-mbedtls-app.sh', 'ps5/app/toolchain.cmake', 'ps5/app/ps5cc', 'ps5/app/ps5cxx') }}
+
       - name: Restore llama.cpp PS5 build cache
         id: llama-cache
         uses: actions/cache/restore@v4
@@ -288,6 +300,13 @@ jobs:
             build/app-ps5/llama
             .deps/ps5-vk-headers
           key: llama-ps5-v1-${{ runner.os }}-${{ steps.llama-meta.outputs.llama_sha }}-${{ hashFiles('patches/*.patch', 'ps5/app/toolchain.cmake', 'ps5/app/ps5cc', 'ps5/app/ps5cxx') }}
+
+      - name: Save mbedTLS app cache
+        if: steps.mbedtls-app-cache.outputs.cache-hit != 'true' && success()
+        uses: actions/cache/save@v4
+        with:
+          path: .deps/mbedtls-app
+          key: mbedtls-app-v1-${{ runner.os }}-${{ hashFiles('scripts/build-mbedtls-app.sh', 'ps5/app/toolchain.cmake', 'ps5/app/ps5cc', 'ps5/app/ps5cxx') }}
 
       - name: Upload failure logs
         if: failure()

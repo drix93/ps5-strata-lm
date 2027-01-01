@@ -95,8 +95,21 @@ else
 fi
 
 # The app's own objects, and the title's start code from PS5_Vulkan.
+"$root/scripts/build-mbedtls-app.sh"
+mbedtls_app="$root/.deps/mbedtls-app"
 obj="$out/obj"
-mkdir -p "$obj" "$out/stubs"
+gen="$out/gen"
+mkdir -p "$obj" "$gen" "$out/stubs"
+python3 - "$root/ps5/ps5lm/cacert.pem" "$gen/cacert_pem.hpp" <<'PYEOF'
+import sys
+data = open(sys.argv[1], "rb").read() + b"\x00"
+with open(sys.argv[2], "w", newline="\n") as out:
+    out.write("#pragma once\n#include <cstddef>\nnamespace ps5lm {\n")
+    out.write("inline constexpr unsigned char kCaCertPem[] = {\n")
+    for i in range(0, len(data), 16):
+        out.write("    " + ", ".join(f"0x{b:02x}" for b in data[i:i+16]) + ",\n")
+    out.write("};\ninline constexpr size_t kCaCertPemLen = sizeof(kCaCertPem);\n}  // namespace ps5lm\n")
+PYEOF
 cxx() { "$root/ps5/app/ps5cxx" -std=c++17 -O2 -ffunction-sections -fdata-sections "$@"; }
 cxx -std=c++20 -fexceptions -fcxx-exceptions -frtti -I "$headers/include" -I "$llama/ggml/include" -I "$root/third_party/ps5-homebrew-ui/src" \
     -I "$glsdk/include" -DGL_GLEXT_PROTOTYPES=1 \
@@ -106,6 +119,7 @@ cxx -std=c++20 -fexceptions -fcxx-exceptions -I "$llama/vendor" -c "$root/ps5/ap
 cxx -std=c++20 -fexceptions -fcxx-exceptions -I "$llama/vendor" -I "$root/ps5/app" -c "$root/ps5/app/web_dashboard.cpp" -o "$obj/web_dashboard.o"
 cxx -std=c++20 -fexceptions -fcxx-exceptions -I "$llama/vendor" -I "$llama/vendor/hash" -I "$root/ps5/app" -c "$root/ps5/app/updater.cpp" -o "$obj/updater.o"
 cxx -std=c++20 -fexceptions -fcxx-exceptions -c "$root/ps5/app/fetch.cpp" -o "$obj/fetch.o"
+cxx -std=c++20 -fexceptions -fcxx-exceptions -DPS5LM_USE_MBEDTLS=1 -I "$mbedtls_app/include" -I "$gen" -c "$root/ps5/app/fast_http.cpp" -o "$obj/fast_http.o"
 cxx -std=c++20 -fexceptions -fcxx-exceptions -I "$llama/vendor" -c "$root/ps5/app/market.cpp" -o "$obj/market.o"
 "$root/ps5/app/ps5cc" -O2 -I "$llama/vendor/hash" -c "$llama/vendor/hash/sha256/sha256.c" -o "$obj/sha256.o"
 "$root/ps5/app/ps5cc" -O2 -c "$root/ps5/app/compat_app.c" -o "$obj/compat_app.o"
@@ -259,8 +273,11 @@ PYEOF
 "$sdk/bin/prospero-lld" "${radv_linker_script[@]}" -T "$out/radv-weak-null.ld" --eh-frame-hdr "${radv_link_flags[@]}" \
     --version-script "$vk/tooling/native/app-symbols.map" --exclude-libs=ALL \
     -e _start -o "$out/llvm-pie.elf" \
-    "$obj/app_crt.o" "$obj/app_cpp_runtime.o" "$obj/main.o" "$obj/display.o" "$obj/model_plan.o" "$obj/settings.o" "$obj/fetch.o" "$obj/market.o" "$obj/sha256.o" "$obj/dashboard.o" "$obj/stats.o" "$obj/web_dashboard.o" "$obj/updater.o" \
-    --start-group "${libs[@]}" "$obj/libps5lm_kit.a" "$obj/libps5app_compat.a" "$out/gl/libps5lm_gl.a" --end-group \
+    "$obj/app_crt.o" "$obj/app_cpp_runtime.o" "$obj/main.o" "$obj/display.o" "$obj/model_plan.o" "$obj/settings.o" "$obj/fetch.o" "$obj/fast_http.o" "$obj/market.o" "$obj/sha256.o" "$obj/dashboard.o" "$obj/stats.o" "$obj/web_dashboard.o" "$obj/updater.o" \
+    --start-group "${libs[@]}" "$obj/libps5lm_kit.a" \
+    "$mbedtls_app/lib/libmbedtls.a" "$mbedtls_app/lib/libmbedx509.a" "$mbedtls_app/lib/libmbedcrypto.a" \
+    "$mbedtls_app/lib/libeverest.a" "$mbedtls_app/lib/libp256m.a" \
+    "$obj/libps5app_compat.a" "$out/gl/libps5lm_gl.a" --end-group \
     "$out/stubs/libSceAgc.so" "$out/stubs/libSceAgcDriver.so" \
     "${radv_link_inputs[@]}" \
     --as-needed "$sdk"/target/lib/*.so

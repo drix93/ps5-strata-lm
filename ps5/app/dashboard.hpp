@@ -90,7 +90,8 @@ class Dashboard {
     struct Request {
         enum Kind { none, load, unload, settings, clear_scratch, market_search, market_open, market_plan, market_download,
                     market_download_unload, download_pause, download_resume, download_remove, storage_hen,
-                    storage_app, debug_report, io_probe, sleep_screen, toggle_headless, check_update, install_update } kind = none;
+                    storage_app, debug_report, io_probe, sleep_screen, toggle_headless, check_update, install_update,
+                    restart_ports } kind = none;
         std::string path;   // a model, a market query, or the folder a download goes to (empty: the setting)
         int repo = -1, file = -1;  // a market file, or (repo) a download's index
     };
@@ -192,6 +193,8 @@ class Dashboard {
     bool  market_searched_ = false;
     bool  market_confirm_ = false;  // asking whether to unload the model first
     bool  market_space_ = false;    // telling that the download does not fit where it would go
+    float market_preview_timer_ = 0.0f;  // debounce before auto-opening highlighted repo
+    int   market_preview_repo_ = -1;     // last repo index we queued a preview open for
     std::string market_dir_;        // where this download goes instead of the setting, or empty
     int   dl_cursor_ = 0;           // the Downloads page's row
     int   dl_confirm_ = -1;         // the row Square was pressed on once (a second press deletes)

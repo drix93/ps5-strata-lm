@@ -581,6 +581,27 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
       </article>
 
       <article class="panel">
+        <div class="panel-hdr"><span class="lbl c-cyan">Network &amp; Ports</span></div>
+        <div class="set-row">
+          <div>
+            <div class="label">API Port (OpenAI &amp; Chat)</div>
+            <div class="desc">Port for <code>llama-server</code> (<code>1024&ndash;65535</code>). Default <code>8081</code>.</div>
+          </div>
+          <input type="number" id="setApiPort" min="1024" max="65535" style="width:110px;">
+        </div>
+        <div class="set-row">
+          <div>
+            <div class="label">Web Dashboard Port</div>
+            <div class="desc">Port for this Remote Pulse mirror (<code>1024&ndash;65535</code>). Default <code>8082</code>.</div>
+          </div>
+          <input type="number" id="setWebPort" min="1024" max="65535" style="width:110px;">
+        </div>
+        <div class="btn-bar">
+          <button class="btn normal cyan" id="btnSavePorts">Save &amp; Restart</button>
+        </div>
+      </article>
+
+      <article class="panel">
         <div class="panel-hdr"><span class="lbl c-rose">Tools &amp; Maintenance</span></div>
         <div class="set-row">
           <div>
@@ -1042,6 +1063,8 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
     $('setScratchLimit').value = String(s.scratch_limit_gib || 2);
     $('setSounds').checked = !!s.sounds;
     $('setKlog').checked = !!s.kernel_log;
+    $('setApiPort').value = String(s.api_port || d.api_port || 8081);
+    $('setWebPort').value = String(s.web_port || d.web_port || 8082);
 
     var dm = $('setDefaultModel');
     var mOpts = '<option value="">None</option>';
@@ -1179,6 +1202,35 @@ inline constexpr char kWebDashboardHtml[] = R"HTML(<!doctype html>
   bindSetting('setSounds', function (el) { postAction({ action: 'set_settings', settings: { sounds: el.checked } }, 'Sounds saved'); });
   bindSetting('setDownloadDir', function (el) { postAction({ action: 'set_settings', settings: { download_dir: el.value } }, 'Download dir saved'); });
   bindSetting('setKlog', function (el) { postAction({ action: 'set_settings', settings: { kernel_log: el.checked } }, 'Kernel log setting saved'); });
+
+  $('setApiPort').onfocus = function () { settingsDirty = true; };
+  $('setApiPort').onblur = function () { settingsDirty = false; };
+  $('setWebPort').onfocus = function () { settingsDirty = true; };
+  $('setWebPort').onblur = function () { settingsDirty = false; };
+  $('btnSavePorts').onclick = function () {
+    var apiPort = parseInt($('setApiPort').value, 10);
+    var webPort = parseInt($('setWebPort').value, 10);
+    if (isNaN(apiPort) || apiPort < 1024 || apiPort > 65535 || isNaN(webPort) || webPort < 1024 || webPort > 65535) {
+      toast('Ports must be between 1024 and 65535', true);
+      return;
+    }
+    if (apiPort === webPort) {
+      toast('API port and Web dashboard port must be different', true);
+      return;
+    }
+    var oldWeb = (state && state.web_port) || 8082;
+    if (!confirm('Save ports (API :' + apiPort + ', Web :' + webPort + ') and restart PS5LM Strata?')) return;
+    settingsDirty = false;
+    postAction({ action: 'set_settings', settings: { api_port: apiPort, web_port: webPort } },
+      webPort !== oldWeb ? ('Restarting on port ' + webPort + '\u2026') : 'Restarting with new ports\u2026')
+      .then(function (j) {
+        if (j && webPort !== oldWeb) {
+          setTimeout(function () {
+            location.href = location.protocol + '//' + location.hostname + ':' + webPort + '/';
+          }, 3500);
+        }
+      });
+  };
 
   $('btnCheckUpd').onclick = function () { postAction({ action: 'check_update' }, 'Checking for updates\u2026'); };
   $('btnInstallUpd').onclick = function () {

@@ -172,6 +172,7 @@ constexpr int          kMarketRows = 9;
 
 enum class Setting : int { auto_load, default_model, ctx_cap, kv_type, sounds, tools, scratch_limit, clear_scratch, download_dir,
                            debug_report, kernel_log, io_probe, sleep_screen, auto_sleep_screen, headless,
+                           api_port, web_port, apply_ports,
                            check_update, install_update };
 
 struct SettingRow {
@@ -208,10 +209,15 @@ constexpr SettingCategory kCategories[] = {
         { Setting::kernel_log, "Kernel log in reports", "Collects klogsrv's log from launch. It names other apps and can show network addresses and account IDs." },
         { Setting::io_probe, "NVMe I/O probe", "Measures random 0.5-2 MiB read speed and saves /data/ps5-drive/ioprobe-results.txt." } },
       5 },
-    { "Display", "Save GPU time and GDDR6 for Strata; control remotely at :8082.",
+    { "Display", "Save GPU time and GDDR6 for Strata; control remotely from the Web dashboard.",
       { { Setting::sleep_screen, "Sleep TV screen now", "Blanks the TV and stops 60 Hz UI rendering. Options or any button wakes it." },
         { Setting::auto_sleep_screen, "Auto-sleep while generating", "Automatically sleeps the TV while generating and wakes 3 s after." },
         { Setting::headless, "Headless boot (+420 MiB)", "Skips TV OpenGL UI on launch to expand Strata cache. Restarts app; Options restores TV." } },
+      3 },
+    { "Network", "Ports for the OpenAI/Chat API and the Remote Pulse web dashboard.",
+      { { Setting::api_port, "API port", "OpenAI API & web chat port. Left/Right: presets, L2/R2: fine +/-1." },
+        { Setting::web_port, "Web dashboard port", "Remote Pulse web mirror port. Left/Right: presets, L2/R2: fine +/-1." },
+        { Setting::apply_ports, "Apply port changes", "Restarts PS5LM Strata cleanly on the new ports (keeps loaded model)." } },
       3 },
     { "Updates", "In-place updates from /data/ps5-drive or GitHub Releases (no uninstall or reboot).",
       { { Setting::check_update, "Check for updates", "Checks /data/ps5-drive and GitHub Releases for a newer PS5LM Strata build." },
@@ -221,7 +227,8 @@ constexpr SettingCategory kCategories[] = {
       {},
       0 },
 };
-constexpr int kCategoryCount = 7;
+constexpr int kCategoryCount   = 8;
+constexpr int kUpdatesCategory = 6;
 
 constexpr uint32_t     kCtxSteps[] = { 4096, 8192, 16384, 32768, 65536, 131072 };
 constexpr const char * kKvSteps[] = { "auto", "f16", "q8_0", "q4_0" };
@@ -297,6 +304,15 @@ void Dashboard::update(const hui::InputFrame & raw, float dt, ui::Feedback & fee
         update_downloads(input, feedback);
     } else {
         update_market(input, feedback);
+        if (page_ == kMarketPage && !market_files_ && market_preview_timer_ > 0.0f) {
+            market_preview_timer_ -= dt;
+            if (market_preview_timer_ <= 0.0f && request_.kind == Request::none &&
+                market_repo_ >= 0 && market_repo_ < static_cast<int>(market_.repos.size()) &&
+                market_.open != market_repo_ && market_preview_repo_ != market_repo_) {
+                market_preview_repo_ = market_repo_;
+                request_ = { Request::market_open, "", market_repo_, -1 };
+            }
+        }
     }
 
     for (int i = 0; i < kTiles; ++i) {
@@ -447,6 +463,12 @@ std::string setting_text(const Settings & s, Setting id, const std::vector<Model
             }
             return s.download_dir.rfind("/mnt/ext", 0) == 0 ? "M.2 drive (not found)" : "USB drive (not found)";
         }
+        case Setting::api_port:
+            std::snprintf(t, sizeof(t), ":%u", static_cast<unsigned>(s.api_port));
+            return t;
+        case Setting::web_port:
+            std::snprintf(t, sizeof(t), ":%u", static_cast<unsigned>(s.web_port));
+            return t;
         default: return "";
     }
 }
@@ -468,6 +490,65 @@ bool toggle_value(const Settings & s, Setting id) {
 }
 
 constexpr uint32_t kScratchSteps[] = { 1, 2, 5, 10, 20 };
+constexpr uint16_t kApiPortPresets[] = { 1234, 5000, 5001, 8000, 8080, 8081, 8085, 8090, 8888, 9000, 11434 };
+constexpr uint16_t kWebPortPresets[] = { 8082, 8083, 8084, 8086, 8088, 8092, 8880, 9082 };
+
+template <size_t N>
+bool step_port_preset(uint16_t & port, uint16_t other_port, const uint16_t (&presets)[N], int dir) {
+    int best = -1;
+    int best_dist = 100000;
+    for (int i = 0; i < static_cast<int>(N); ++i) {
+        const int dist = std::abs(static_cast<int>(presets[i]) - static_cast<int>(port));
+        if (dist < best_dist) {
+            best_dist = dist;
+            best = i;
+        }
+    }
+    int cur = best;
+    if (presets[cur] != port) {
+        // Snap toward dir first.
+        cur = -1;
+        if (dir > 0) {
+            for (int i = 0; i < static_cast<int>(N); ++i) {
+                if (presets[i] > port && presets[i] != other_port) {
+                    cur = i;
+                    break;
+                }
+            }
+        } else {
+            for (int i = static_cast<int>(N) - 1; i >= 0; --i) {
+                if (presets[i] < port && presets[i] != other_port) {
+                    cur = i;
+                    break;
+                }
+            }
+        }
+        if (cur < 0) {
+            return false;
+        }
+        port = presets[cur];
+        return true;
+    }
+    for (int idx = cur + dir; idx >= 0 && idx < static_cast<int>(N); idx += dir) {
+        if (presets[idx] != other_port) {
+            port = presets[idx];
+            return true;
+        }
+    }
+    return false;
+}
+
+bool step_port_fine(uint16_t & port, uint16_t other_port, int dir) {
+    int next = static_cast<int>(port) + dir;
+    while (next >= 1024 && next <= 65535 && next == static_cast<int>(other_port)) {
+        next += dir;
+    }
+    if (next < 1024 || next > 65535) {
+        return false;
+    }
+    port = static_cast<uint16_t>(next);
+    return true;
+}
 
 // Moves a stepper one place; false at either end.
 bool step_setting(Settings & s, Setting id, int dir, const std::vector<ModelRow> & models, const std::vector<Drive> & drives) {
@@ -542,8 +623,11 @@ bool step_setting(Settings & s, Setting id, int dir, const std::vector<ModelRow>
         case Setting::debug_report: return false;
         case Setting::io_probe: return false;
         case Setting::sleep_screen: return false;
+        case Setting::apply_ports: return false;
         case Setting::check_update: return false;
         case Setting::install_update: return false;
+        case Setting::api_port: return step_port_preset(s.api_port, s.web_port, kApiPortPresets, dir);
+        case Setting::web_port: return step_port_preset(s.web_port, s.api_port, kWebPortPresets, dir);
         case Setting::download_dir: {
             // Each mounted drive in turn; a missing one counts as before the first.
             int at = -1;
@@ -621,10 +705,18 @@ void Dashboard::update_settings(const hui::InputFrame & input, ui::Feedback & fe
     }
     const Setting id = c.rows[setting_row_].id;
     if (id == Setting::clear_scratch || id == Setting::debug_report || id == Setting::io_probe ||
-        id == Setting::sleep_screen || id == Setting::check_update || id == Setting::install_update) {
+        id == Setting::sleep_screen || id == Setting::apply_ports || id == Setting::check_update ||
+        id == Setting::install_update) {
         if (input.is_pressed(Action::confirm) && id == Setting::debug_report && !settings_.debug_report_seen) {
             debug_confirm_ = true;  // what a report holds, once, before the first
             feedback.play(hui::audio::Cue::modal_open);
+        } else if (input.is_pressed(Action::confirm) && id == Setting::apply_ports) {
+            if (settings_.api_port != live_.api_port || settings_.web_port != live_.web_port) {
+                request_ = { Request::restart_ports, "" };
+                feedback.play(hui::audio::Cue::complete);
+            } else {
+                feedback.play(hui::audio::Cue::error, 1.0f, 0.0f, 0.6f);
+            }
         } else if (input.is_pressed(Action::confirm) && id == Setting::install_update) {
             if (update_.available) {
                 update_confirm_ = true;
@@ -644,6 +736,20 @@ void Dashboard::update_settings(const hui::InputFrame & input, ui::Feedback & fe
         if (input.is_pressed(Action::back)) {
             in_rows_ = false;
             feedback.play(hui::audio::Cue::back);
+        }
+        return;
+    }
+    if ((id == Setting::api_port || id == Setting::web_port) &&
+        (input.is_pressed(Action::jump_prev) || input.is_pressed(Action::jump_next))) {
+        const int fine = input.is_pressed(Action::jump_next) ? 1 : -1;
+        const bool ok = (id == Setting::api_port)
+                            ? step_port_fine(settings_.api_port, settings_.web_port, fine)
+                            : step_port_fine(settings_.web_port, settings_.api_port, fine);
+        if (ok) {
+            request_ = { Request::settings, "" };
+            feedback.play(hui::audio::Cue::slider, 1.0f + 0.05f * (float) fine);
+        } else {
+            feedback.play(hui::audio::Cue::error, 1.0f, 0.0f, 0.6f);
         }
         return;
     }
@@ -749,7 +855,10 @@ void Dashboard::update_market(const hui::InputFrame & input, ui::Feedback & feed
         if (next >= 0 && next < kMarketChipCount) {
             market_chip_ = next;
             market_repo_ = 0;
+            market_file_ = 0;
             market_files_ = false;
+            market_preview_repo_ = -1;
+            market_preview_timer_ = 0.0f;
             request_ = { Request::market_search, next == 0 ? std::string() : std::string(kMarketChips[next]) };
             feedback.play(hui::audio::Cue::tab);
         } else {
@@ -769,39 +878,46 @@ void Dashboard::update_market(const hui::InputFrame & input, ui::Feedback & feed
             feedback.play(hui::audio::Cue::focus, 1.0f + 0.02f * (float) next);
             if (market_files_) {
                 request_ = { Request::market_plan, "", market_.open, cursor };
+            } else {
+                market_preview_timer_ = 0.35f;
+                market_preview_repo_ = -1;
             }
         } else if (!input.nav_repeat) {
             feedback.play(hui::audio::Cue::error, 1.0f, 0.0f, 0.6f);
         }
     }
-    if (input.is_pressed(Action::confirm)) {
-        if (!market_files_ && cursor < repos) {
+    if (!market_files_ && (input.is_pressed(Action::confirm) || input.nav == Direction::right) && cursor < repos) {
+        if (market_.open != cursor) {
             request_ = { Request::market_open, "", cursor, -1 };
-            market_files_ = true;
-            market_file_ = 0;
-            feedback.play(hui::audio::Cue::open);
-        } else if (market_files_ && open && cursor < files) {
-            const MarketFile & f = open->files[(size_t) cursor];
-            const double need = f.bytes / 1073741824.0 + 1.0;  // and 1 GiB spare, as Market::download wants
-            const Drive * to = nullptr;
-            const Drive * other = nullptr;  // the roomiest other drive it fits on
-            for (const auto & d : live_.drives) {
-                if (d.models == settings_.download_dir) {
-                    to = &d;
-                } else if (d.free >= need && (!other || d.free > other->free)) {
-                    other = &d;
-                }
+            market_preview_repo_ = cursor;
+        }
+        market_preview_timer_ = 0.0f;
+        market_files_ = true;
+        market_file_ = 0;
+        feedback.play(hui::audio::Cue::open);
+    } else if (market_files_ && input.is_pressed(Action::confirm) && open && cursor < files) {
+        const MarketFile & f = open->files[(size_t) cursor];
+        const uint64_t total_b = f.total_bytes ? f.total_bytes : f.bytes;
+        const double need = total_b / 1073741824.0 + 1.0;  // and 1 GiB spare
+        const Drive * to = nullptr;
+        const Drive * other = nullptr;
+        for (const auto & d : live_.drives) {
+            if (d.models == settings_.download_dir) {
+                to = &d;
+            } else if (d.free >= need && (!other || d.free > other->free)) {
+                other = &d;
             }
-            market_dir_.clear();
-            if (f.fits == 0) {
-                feedback.play(hui::audio::Cue::error);  // too big
-            } else if (!to || (to->total > 0 && to->free < need)) {  // unknown space (no exporter) does not block
-                market_space_ = true;
-                market_dir_ = other ? other->models : "";
-                feedback.play(hui::audio::Cue::modal_open);
-            } else {
-                start_download(feedback);
-            }
+        }
+        market_dir_.clear();
+        if (f.fits == 0) {
+            feedback.play(hui::audio::Cue::error);
+            refusal_.trigger();
+        } else if (!to || (to->total > 0 && to->free < need)) {
+            market_space_ = true;
+            market_dir_ = other ? other->models : "";
+            feedback.play(hui::audio::Cue::modal_open);
+        } else {
+            start_download(feedback);
         }
     }
     // Square: read this file's header now and say whether it fits.
@@ -811,17 +927,35 @@ void Dashboard::update_market(const hui::InputFrame & input, ui::Feedback & feed
             request_ = { Request::market_plan, "", market_.open, cursor };
             feedback.play(hui::audio::Cue::select);
         } else {
-            feedback.play(hui::audio::Cue::error, 1.0f, 0.0f, 0.6f);  // checked already
+            feedback.play(hui::audio::Cue::error, 1.0f, 0.0f, 0.6f);
         }
     }
-    if (input.is_pressed(Action::back) && market_files_) {
+    if ((input.is_pressed(Action::back) || input.nav == Direction::left) && market_files_) {
         market_files_ = false;
         feedback.play(hui::audio::Cue::back);
     }
-    // The first file of a freshly opened repository gets planned too.
-    if (request_.kind == Request::none && market_files_ && files > 0 && market_file_ == 0 && open->files[0].fits == -1 && !open->files[0].checking &&
-        !market_.busy) {
-        request_ = { Request::market_plan, "", market_.open, 0 };
+    // Proactively queue fit checks for the focused file and visible window.
+    bool dl_running = false;
+    for (const auto & d : market_.downloads) {
+        if (d.state == DownloadState::running || d.state == DownloadState::retrying) {
+            dl_running = true;
+            break;
+        }
+    }
+    if (request_.kind == Request::none && open && files > 0 && !dl_running) {
+        const int ffirst = std::max(0, market_file_ - (kMarketRows - 2));
+        const int fend = std::min(files, ffirst + kMarketRows - 1);
+        if (market_files_ && market_file_ >= 0 && market_file_ < files &&
+            open->files[(size_t) market_file_].fits == -1 && !open->files[(size_t) market_file_].checking) {
+            request_ = { Request::market_plan, "", market_.open, market_file_ };
+        } else {
+            for (int i = ffirst; i < fend; ++i) {
+                if (open->files[(size_t) i].fits == -1 && !open->files[(size_t) i].checking) {
+                    request_ = { Request::market_plan, "", market_.open, i };
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -1264,10 +1398,10 @@ void Dashboard::draw_header(gfx::DrawList & list) const {
     const size_t colon = live_.address.rfind(':');
     const std::string api_port = (colon != std::string::npos && colon + 1 < live_.address.size())
                                      ? live_.address.substr(colon)
-                                     : std::string(":8081");
+                                     : (":" + std::to_string(live_.api_port));
     const float port_x = sep_x + 16.0f;
     ui::text(list, fonts_.mono, "API " + api_port, port_x, y - 21.0f, 18, kInk.with_alpha(kMuted));
-    ui::text(list, fonts_.mono, "Web :8082", port_x, y, 18, kInk.with_alpha(kMuted));
+    ui::text(list, fonts_.mono, "Web :" + std::to_string(live_.web_port), port_x, y, 18, kInk.with_alpha(kMuted));
 
     const char * word  = state_word(live_.state);
     const Color  dot   = state_color(live_.state);
@@ -1554,7 +1688,7 @@ void Dashboard::draw_ip_overlay(gfx::DrawList & list, std::uint32_t glass) const
     } endpoints[3] = {
         { "OPENAI API", connected ? ("http://" + host + ":" + api_port_num + "/v1") : std::string(kDash), kCyan },
         { "WEB CHAT", connected ? ("http://" + host + ":" + api_port_num + "/") : std::string(kDash), kLime },
-        { "REMOTE PULSE DASHBOARD", connected ? ("http://" + host + ":8082/") : std::string(kDash), kBrand },
+        { "REMOTE PULSE DASHBOARD", connected ? ("http://" + host + ":" + std::to_string(live_.web_port) + "/") : std::string(kDash), kBrand },
     };
     for (int i = 0; i < 3; ++i) {
         const Rect card{ panel.x + 56, panel.y + 258 + i * 76.0f, panel.w - 112, 64 };
@@ -1728,7 +1862,7 @@ void Dashboard::draw_settings(gfx::DrawList & list) const {
     for (int i = 0; i < kCategoryCount; ++i) {
         const Rect r = rail_rect(i);
         const bool active = i == setting_category_;
-        const bool hi_upd = (i == 5 && update_.available);
+        const bool hi_upd = (i == kUpdatesCategory && update_.available);
         const float x = r.x - 28.0f * (1.0f - tween::stagger(page_age_, i, 0.05f, 0.4f));
         if (hi_upd) {
             const float pulse = ui::breathe(clock_, 1.5f);
@@ -1775,7 +1909,9 @@ void Dashboard::draw_settings(gfx::DrawList & list) const {
         const float y = r.y + 16.0f * (1.0f - tween::stagger(page_age_, i + 1, 0.06f, 0.4f));
         const Rect row{ r.x, y, r.w, r.h };
         const SettingRow & sr = c.rows[i];
-        const bool hi_row = (sr.id == Setting::install_update && update_.available);
+        const bool ports_dirty = (settings_.api_port != live_.api_port || settings_.web_port != live_.web_port);
+        const bool hi_row = (sr.id == Setting::install_update && update_.available) ||
+                            (sr.id == Setting::apply_ports && ports_dirty);
         if (hi_row) {
             const float pulse = ui::breathe(clock_, 1.5f);
             list.glow(row, 18, 16, kBrand.with_alpha(0.16f + 0.2f * pulse));
@@ -1800,9 +1936,10 @@ void Dashboard::draw_settings(gfx::DrawList & list) const {
             ui::text(list, f.regular, on ? "On" : "Off", pill.x - 20, row.cy() + 8, 24,
                      kInk.with_alpha(focused ? 0.95f : 0.66f), gfx::Align::right);
         } else if (sr.id == Setting::clear_scratch || sr.id == Setting::debug_report || sr.id == Setting::io_probe ||
-                   sr.id == Setting::sleep_screen || sr.id == Setting::check_update || sr.id == Setting::install_update) {
+                   sr.id == Setting::sleep_screen || sr.id == Setting::apply_ports || sr.id == Setting::check_update ||
+                   sr.id == Setting::install_update) {
             // An action row: what it would delete, the last report/probe, and a chevron.
-            char t[48];
+            char t[80];
             std::snprintf(t, sizeof(t), "%.2f GiB in the folder", live_.scratch_gib);
             std::string v;
             Color ink = focused ? (sr.id == Setting::clear_scratch ? kRose : kCyan) : kInk.with_alpha(0.6f);
@@ -1812,6 +1949,18 @@ void Dashboard::draw_settings(gfx::DrawList & list) const {
                 v = io_probe_note_;
             } else if (sr.id == Setting::sleep_screen) {
                 v = "Options also toggles";
+            } else if (sr.id == Setting::apply_ports) {
+                if (ports_dirty) {
+                    std::snprintf(t, sizeof(t), "Restart -> API :%u, Web :%u",
+                                  static_cast<unsigned>(settings_.api_port),
+                                  static_cast<unsigned>(settings_.web_port));
+                    ink = kBrand;
+                } else {
+                    std::snprintf(t, sizeof(t), "Active (API :%u, Web :%u)",
+                                  static_cast<unsigned>(live_.api_port),
+                                  static_cast<unsigned>(live_.web_port));
+                }
+                v = t;
             } else if (sr.id == Setting::check_update) {
                 v = update_.state == UpdateState::checking ? std::string("Checking...")
                   : update_.available ? ("v" + update_.latest_version + " found")
@@ -1826,9 +1975,9 @@ void Dashboard::draw_settings(gfx::DrawList & list) const {
             } else {
                 v = debug_note_;
             }
-            ui::text(list, sr.id == Setting::install_update && update_.available ? f.semibold : f.regular,
+            ui::text(list, hi_row ? f.semibold : f.regular,
                      f.regular.font->fit(v, 24, 620), right - 34, row.cy() + 8, 24,
-                     sr.id == Setting::install_update && update_.available ? kBrand : kInk.with_alpha(focused ? 0.8f : 0.55f),
+                     hi_row ? kBrand : kInk.with_alpha(focused ? 0.8f : 0.55f),
                      gfx::Align::right);
             list.line(right - 12, row.cy() - 9, right - 3, row.cy(), 3.0f, ink);
             list.line(right - 12, row.cy() + 9, right - 3, row.cy(), 3.0f, ink);
@@ -1854,7 +2003,7 @@ void Dashboard::draw_settings(gfx::DrawList & list) const {
         }
     }
     // Version & Update Status card inside the Updates category panel.
-    if (setting_category_ == 5) {
+    if (setting_category_ == kUpdatesCategory) {
         const Rect card{ kSettingsPanel.x + 28, kSetRowsY + 2 * kSetRowPitch + 24, kSettingsPanel.w - 56, 260 };
         list.bordered_rect(card, 18, kInk.with_alpha(0.035f), 1.5f,
                            update_.available ? kBrand.with_alpha(0.55f) : kInk.with_alpha(0.08f));
@@ -1948,8 +2097,20 @@ void Dashboard::draw_market(gfx::DrawList & list) const {
     // The open repository's files.
     const MarketRepo * open = M.open >= 0 && M.open < repos ? &M.repos[(size_t) M.open] : nullptr;
     if (!open) {
-        ui::paragraph(list, f.regular, "Cross opens a repository: its GGUF files, their sizes, and the context each would get on this console.",
-                      rx, top + 40, 22, rw, 32, kInk.with_alpha(kFaint), 3);
+        std::string msg;
+        if (M.busy) {
+            msg = "Loading models from Hugging Face...";
+        } else if (!M.status.empty()) {
+            msg = "Could not reach Hugging Face: " + M.status;
+        } else {
+            msg = "Press Cross or Right to view GGUF files";
+        }
+        ui::paragraph(list, f.regular, msg, rx, top + 40, 22, rw, 32, kInk.with_alpha(kFaint), 4);
+    } else if (open->files.empty()) {
+        ui::text(list, f.semibold, f.semibold.font->fit(open->id, 22, rw), rx, top + 4, 22, kLime);
+        const std::string empty_msg = M.busy ? std::string("Loading GGUF files...")
+                                             : (M.status.empty() ? std::string("No GGUF files in this repository") : M.status);
+        ui::paragraph(list, f.regular, empty_msg, rx, top + 52, 22, rw, 32, kInk.with_alpha(kFaint), 4);
     } else {
         ui::text(list, f.semibold, f.semibold.font->fit(open->id, 22, rw), rx, top + 4, 22, kLime);
         const int files = (int) open->files.size();
@@ -1964,15 +2125,39 @@ void Dashboard::draw_market(gfx::DrawList & list) const {
             }
             const size_t slash = mf.name.find_last_of('/');
             const std::string short_name = mf.name.substr(slash == std::string::npos ? 0 : slash + 1);
-            ui::text(list, cur ? f.semibold : f.regular, f.regular.font->fit(short_name, 20, rw - 270), rx + 12, y + 26,
-                     20, kInk.with_alpha(mf.fits == 0 ? 0.45f : 1.0f));
-            ui::text(list, f.regular, f.regular.font->fit(mf.checking ? std::string("Reading its header to plan the context it would get") : mf.plan.empty() ? std::string("Not checked yet: Square checks whether it fits") : mf.plan, 16, rw - 270),
-                     rx + 12, y + 50, 16, kInk.with_alpha(kFaint));
-            std::snprintf(text, sizeof(text), "%.1f GiB", mf.bytes / 1073741824.0);
-            ui::text(list, f.mono, text, rx + rw - 150, y + 36, 18, kInk.with_alpha(0.85f), gfx::Align::right);
-            const char * tag = mf.checking ? "CHECKING" : mf.fits == 1 ? "FITS" : mf.fits == 0 ? "TOO BIG" : mf.fits == -2 ? "UNKNOWN" : "UNCHECKED";
-            const Color  tc  = mf.fits == 1 ? kLime : mf.fits == 0 ? kRose : kInk.with_alpha(kMuted);
-            caps(list, f, tag, rx + rw - 8, y + 36, 14, tc, gfx::Align::right);
+            ui::text(list, cur ? f.semibold : f.regular, f.regular.font->fit(short_name, 20, rw - 295), rx + 12, y + 26,
+                     20, kInk.with_alpha(mf.fits == 0 ? 0.5f : 1.0f));
+            std::string sub;
+            if (mf.checking) {
+                sub = "Checking PS5 memory fit...";
+            } else if (mf.fits == -1) {
+                sub = "Waiting to check fit \xC2\xB7 Square checks now";
+            } else if (mf.fits == -2) {
+                sub = (mf.plan.empty() ? std::string("Could not read header") : mf.plan) + " \xC2\xB7 Square retries";
+            } else {
+                sub = mf.plan;
+            }
+            if (!mf.extra_parts.empty()) {
+                sub += " (" + std::to_string(mf.extra_parts.size() + 1) + " parts)";
+            }
+            ui::text(list, f.regular, f.regular.font->fit(sub, 16, rw - 295), rx + 12, y + 50, 16,
+                     mf.fits == 0 ? kRose.with_alpha(0.78f) : kInk.with_alpha(kFaint));
+            const uint64_t show_bytes = mf.total_bytes ? mf.total_bytes : mf.bytes;
+            std::snprintf(text, sizeof(text), "%.1f GiB", show_bytes / 1073741824.0);
+            ui::text(list, f.mono, text, rx + rw - 175, y + 36, 18, kInk.with_alpha(0.85f), gfx::Align::right);
+            const char * tag = mf.checking ? "CHECKING"
+                             : mf.fits == 1 && mf.strata_moe ? "STRATA NVME"
+                             : mf.fits == 1 ? "FITS GPU"
+                             : mf.fits == 0 ? "WON'T FIT"
+                             : mf.fits == -2 ? "UNKNOWN"
+                             : "QUEUED";
+            const Color tc = mf.checking ? kCyan
+                           : mf.fits == 1 && mf.strata_moe ? kBrand
+                           : mf.fits == 1 ? kLime
+                           : mf.fits == 0 ? kRose
+                           : mf.fits == -2 ? kAmber
+                           : kInk.with_alpha(kMuted);
+            caps(list, f, tag, rx + rw - 8, y + 36, 13, tc, gfx::Align::right);
         }
     }
 
@@ -2003,7 +2188,8 @@ void Dashboard::draw_market(gfx::DrawList & list) const {
             other = d.models == market_dir_ ? &d : other;
         }
         char head[160];
-        std::snprintf(head, sizeof(head), "%s needs %.1f GiB.", mf.name.c_str(), mf.bytes / 1073741824.0);
+        const uint64_t total_b = mf.total_bytes ? mf.total_bytes : mf.bytes;
+        std::snprintf(head, sizeof(head), "%s needs %.1f GiB.", mf.name.c_str(), total_b / 1073741824.0);
         char where[96];
         if (to) {
             std::snprintf(where, sizeof(where), "%s has %.1f GiB free", to->name.c_str(), to->free);
@@ -2222,31 +2408,41 @@ void Dashboard::draw_hints(DashboardFrame & frame) const {
         const ui::Hint hints[] = { { ui::Button::touchpad, "Hide IP" }, { ui::Button::circle, "Back" } };
         ui::draw_hints(frame.overlay, fonts_, style, hints, 2, kGridX + kGridW, true);
     } else if (page_ == 1) {
-        const Setting row_id = kCategories[setting_category_].rows[setting_row_].id;
-        const bool action = row_id == Setting::clear_scratch || row_id == Setting::debug_report ||
-                            row_id == Setting::io_probe || row_id == Setting::sleep_screen ||
-                            row_id == Setting::check_update || row_id == Setting::install_update;
-        const bool toggle = in_rows_ && (is_toggle(row_id) || action);
-        if (!in_rows_) {
+        const SettingCategory & cat = kCategories[setting_category_];
+        if (!in_rows_ || cat.count == 0) {
             const ui::Hint hints[] = { { ui::Button::dpad, "Choose" }, { ui::Button::cross, "Open" }, { ui::Button::touchpad, "IP" } };
             ui::draw_hints(frame.scene, fonts_, style, hints, 3, kGridX + kGridW, true);
         } else {
-            const ui::Hint hints[] = { { ui::Button::dpad, "Change" },
-                                       { ui::Button::cross, row_id == Setting::clear_scratch  ? "Clear"
-                                                            : row_id == Setting::debug_report ? "Save"
-                                                            : row_id == Setting::io_probe     ? "Run"
-                                                            : row_id == Setting::sleep_screen ? "Sleep"
-                                                            : row_id == Setting::check_update ? "Check"
-                                                            : row_id == Setting::install_update ? "Update"
-                                                                                              : "Switch" },
-                                       { ui::Button::circle, "Back" } };
-            const ui::Hint plain[] = { { ui::Button::dpad, "Change" }, { ui::Button::circle, "Back" } };
-            ui::draw_hints(frame.scene, fonts_, style, toggle ? hints : plain, toggle ? 3 : 2, kGridX + kGridW, true);
+            const Setting row_id = cat.rows[setting_row_].id;
+            const bool action = row_id == Setting::clear_scratch || row_id == Setting::debug_report ||
+                                row_id == Setting::io_probe || row_id == Setting::sleep_screen ||
+                                row_id == Setting::apply_ports || row_id == Setting::check_update ||
+                                row_id == Setting::install_update;
+            const bool toggle = is_toggle(row_id) || action;
+            const bool is_port = row_id == Setting::api_port || row_id == Setting::web_port;
+            if (is_port) {
+                const ui::Hint hints[] = { { ui::Button::dpad, "Presets" }, { ui::Button::l2, "-1" },
+                                           { ui::Button::r2, "+1" }, { ui::Button::circle, "Back" } };
+                ui::draw_hints(frame.scene, fonts_, style, hints, 4, kGridX + kGridW, true);
+            } else {
+                const ui::Hint hints[] = { { ui::Button::dpad, "Change" },
+                                           { ui::Button::cross, row_id == Setting::clear_scratch  ? "Clear"
+                                                                : row_id == Setting::debug_report ? "Save"
+                                                                : row_id == Setting::io_probe     ? "Run"
+                                                                : row_id == Setting::sleep_screen ? "Sleep"
+                                                                : row_id == Setting::apply_ports  ? "Restart"
+                                                                : row_id == Setting::check_update ? "Check"
+                                                                : row_id == Setting::install_update ? "Update"
+                                                                                                  : "Switch" },
+                                           { ui::Button::circle, "Back" } };
+                const ui::Hint plain[] = { { ui::Button::dpad, "Change" }, { ui::Button::circle, "Back" } };
+                ui::draw_hints(frame.scene, fonts_, style, toggle ? hints : plain, toggle ? 3 : 2, kGridX + kGridW, true);
+            }
         }
     } else if (page_ == kMarketPage && (market_confirm_ || market_space_)) {
         // The dialog carries its own buttons.
     } else if (page_ == kMarketPage) {
-        const ui::Hint browse[] = { { ui::Button::l2, "Search" }, { ui::Button::dpad, "Choose" }, { ui::Button::cross, "Open" } };
+        const ui::Hint browse[] = { { ui::Button::l2, "Category" }, { ui::Button::dpad, "Choose" }, { ui::Button::cross, "Open" } };
         const ui::Hint files[] = { { ui::Button::dpad, "Choose" }, { ui::Button::square, "Check fit" }, { ui::Button::cross, "Download" },
                                    { ui::Button::circle, "Back" } };
         ui::draw_hints(frame.scene, fonts_, style, market_files_ ? files : browse, market_files_ ? 4 : 3, kGridX + kGridW, true);
@@ -2370,9 +2566,9 @@ void Dashboard::draw(DashboardFrame & frame) const {
         draw_notice(frame.overlay, "HEADLESS BOOT", "Restart without the TV OpenGL dashboard?",
                     "PS5LM Strata will skip initializing the TV display on launch to reclaim about 420 MiB of direct "
                     "GDDR6 memory for the Strata MoE expert cache. Everything stays controllable from any PC or phone "
-                    "browser at port 8082 (the exact same Pulse dashboard, models, settings, and logs).",
+                    "browser (the exact same Pulse dashboard, models, settings, and logs).",
                     "To bring the TV dashboard back anytime, press Options on the DualSense controller, toggle Headless "
-                    "Boot off at :8082, or drop a wake-tv file in /data/PS5LM or /data/ps5-drive.",
+                    "Boot off from the Web dashboard, or drop a wake-tv file in /data/PS5LM or /data/ps5-drive.",
                     "Restart headless", "Cancel");
     } else {
         draw_hints(frame);
