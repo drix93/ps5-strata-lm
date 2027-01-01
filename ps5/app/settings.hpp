@@ -21,11 +21,15 @@ struct Settings {
     std::string download_dir = "/data/PS5LM/models";  // where the market saves models
     bool        kernel_log = false; // debug reports add the kernel log from klogsrv, when it runs
     bool        debug_report_seen = false;  // the first debug report's popup was confirmed
+    bool        auto_sleep_screen = false;  // blank TV automatically while generating
+    bool        headless = false;   // skip TV OpenGL display on boot to reclaim ~420 MiB GDDR6
 
     bool operator==(const Settings &) const = default;
 };
 
 Settings load_settings(const char * path);
 bool     save_settings(const char * path, const Settings & s);
+bool     apply_settings_json_patch(Settings & s, const std::string & patch_json,
+                                   bool & headless_changed, bool & planner_changed);
 
 }  // namespace ps5lm

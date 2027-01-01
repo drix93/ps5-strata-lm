@@ -88,7 +88,7 @@ class Dashboard {
     struct Request {
         enum Kind { none, load, unload, settings, clear_scratch, market_search, market_open, market_plan, market_download,
                     market_download_unload, download_pause, download_resume, download_remove, storage_hen,
-                    storage_app, debug_report, io_probe } kind = none;
+                    storage_app, debug_report, io_probe, sleep_screen, toggle_headless } kind = none;
         std::string path;   // a model, a market query, or the folder a download goes to (empty: the setting)
         int repo = -1, file = -1;  // a market file, or (repo) a download's index
     };
@@ -138,6 +138,7 @@ class Dashboard {
     void draw_storage(hui::gfx::DrawList & list) const;
     bool  debug_confirm_ = false;  // the popup before the first debug report
     bool  klog_confirm_ = false;   // the popup before Kernel log in reports goes on
+    bool  headless_confirm_ = false; // the popup before restarting into headless boot
     void draw_notice(hui::gfx::DrawList & list, const char * title, const char * head, const char * body,
                      const char * tip, const char * yes, const char * no) const;
     void update_storage(const hui::InputFrame & input, hui::ui::Feedback & feedback);

@@ -1,0 +1,114 @@
+// Host unit test for web_dashboard.cpp (build_state_json) and settings.cpp
+// (apply_settings_json_patch):
+//   clang++ -std=c++20 -O2 -Wall -Wextra -I third_party/llama.cpp/vendor -I ps5/app \
+//     ps5/app/settings.cpp ps5/app/web_dashboard.cpp ps5/app/web_dashboard_test.cpp \
+//     -o build/web_dashboard_test
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "web_dashboard.hpp"
+
+#include <nlohmann/json.hpp>
+
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <string>
+
+int main() {
+    ps5lm::Live live;
+    live.state         = ps5lm::ServerState::generating;
+    live.address       = "10.0.0.205:8081";
+    live.model_label   = "Qwen4-35B-A3B-UD-IQ2_XS";
+    live.model_arch    = "qwen4exp";
+    live.preset        = "Qwen 4";
+    live.model_gib     = 9.61;
+    live.moe_cache_gib = 7.00;
+    live.moe_cache_pct = 73.8;
+    live.moe_hits      = 93634;
+    live.moe_misses    = 6700;
+    live.moe_hit_rate  = 93.3f;
+    live.ctx           = 32768;
+    live.kv_type       = "q8_0";
+    live.kv_gib        = 0.46;
+    live.gen_tps       = 11.84f;
+    live.pool_gib      = 12.0;
+    live.free_gib      = 0.4;
+    live.drives.push_back({ "Internal storage", "/data/PS5LM/models", 328.0, 667.0 });
+    live.temps.push_back({ "cpu", 46.0f });
+    live.models.push_back({
+        "/data/ps5-drive/models/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf",
+        "Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002",
+        "qwen4exp",
+        "Strata NVMe: 32k q8_0, 7.0 GiB cache (74% experts)",
+        "Qwen 4",
+        12.1,
+        true,
+        true,
+        "Internal storage",
+    });
+
+    ps5lm::Settings s;
+    s.auto_sleep_screen = true;
+    s.headless          = false;
+
+    ps5lm::WebDisplayState disp;
+    disp.ui_available      = true;
+    disp.screen_sleeping   = true;
+    disp.auto_sleep_screen = true;
+    disp.headless          = false;
+
+    const std::string raw = ps5lm::build_state_json(live, s, disp, "OK 1118 MB/s", "Saved debug.txt", 8082, 8081);
+    const auto j = nlohmann::json::parse(raw);
+    assert(j.is_object());
+    assert(j["version"].is_string());
+    assert(j["web_port"] == 8082);
+    assert(j["api_port"] == 8081);
+    assert(j["state"] == "generating");
+    assert(j["display"]["ui_available"] == true);
+    assert(j["display"]["screen_sleeping"] == true);
+    assert(j["display"]["auto_sleep_screen"] == true);
+    assert(j["display"]["headless"] == false);
+    assert(std::fabs(j["model"]["moe_hit_rate"].get<double>() - 93.3) < 0.05);
+    assert(j["model"]["moe_hits"] == 93634);
+    assert(j["settings"]["auto_sleep_screen"] == true);
+    assert(j["settings"]["headless"] == false);
+    assert(j["models"].size() == 1);
+    assert(j["models"][0]["current"] == true);
+
+    // Valid patch updating headless and ctx_cap.
+    bool headless_changed = false;
+    bool planner_changed  = false;
+    assert(ps5lm::apply_settings_json_patch(
+        s, R"({"headless":true,"ctx_cap":32768,"kv_type":"q4_0","auto_sleep_screen":false})",
+        headless_changed, planner_changed));
+    assert(headless_changed == true);
+    assert(planner_changed == true);
+    assert(s.headless == true);
+    assert(s.ctx_cap == 32768);
+    assert(s.kv_type == "q4_0");
+    assert(s.auto_sleep_screen == false);
+
+    // No-op patch leaves flags false.
+    assert(ps5lm::apply_settings_json_patch(
+        s, R"({"headless":true,"ctx_cap":32768,"kv_type":"q4_0"})",
+        headless_changed, planner_changed));
+    assert(!headless_changed && !planner_changed);
+
+    // Invalid kv_type rejected without mutation.
+    assert(!ps5lm::apply_settings_json_patch(
+        s, R"({"headless":false,"kv_type":"q2_0"})",
+        headless_changed, planner_changed));
+    assert(s.headless == true);
+    assert(s.kv_type == "q4_0");
+
+    // Invalid ctx_cap rejected without mutation.
+    assert(!ps5lm::apply_settings_json_patch(
+        s, R"({"ctx_cap":12345})",
+        headless_changed, planner_changed));
+    assert(s.ctx_cap == 32768);
+
+    // Invalid JSON rejected.
+    assert(!ps5lm::apply_settings_json_patch(s, "{bad", headless_changed, planner_changed));
+
+    std::puts("web_dashboard_test: ok");
+    return 0;
+}

@@ -5,6 +5,33 @@ Versions follow [semver](https://semver.org). The app's version is set in
 `v<version>` and ships `ps5lm-plus-v<version>.zip` (see `scripts/release-app.sh`).
 v0.1.x are the original PS5LM payload releases by Mert Cobanov.
 
+## [0.10.3]
+
+### Added
+- **Remote Pulse Web Dashboard (`web_dashboard.{hpp,cpp}`, `web_dashboard_html.hpp`)**:
+  self-contained responsive web mirror served on port `8082` (`http://<console>:8082/`) with zero
+  PS5 GPU rendering overhead — live SVG sparklines, Strata MoE hit rate, thermals, power, memory
+  breakdown, model library switching, full settings control, and `app.log`/`llama.log` tailing.
+- **TV Screen Sleep & Auto-Sleep (`main.cpp`, `dashboard.{hpp,cpp}`, `settings.{hpp,cpp}`)**:
+  instant blanking via DualSense `Options`, **Settings > Display**, or the port `8082` dashboard
+  (stops all 60 Hz OpenGL/RADV redraws while keeping inference live), plus optional
+  **Auto-sleep while generating**.
+- **Headless Boot (`settings.{hpp,cpp}`, `main.cpp`)**: opt-in toggle skipping `Display::open()`
+  and the OpenGL renderer on launch to reclaim `~420 MiB` of direct GDDR6 memory for the Strata
+  MoE cache (`~78%` cached experts on `Qwen4-35B-A3B-UD-IQ2_XS`). Restorable anytime via
+  DualSense `Options`, the `:8082` web dashboard, or a `wake-tv` file in `/data/PS5LM` or
+  `/data/ps5-drive`.
+
+### Changed
+- **Tighter `strata_reserve` (`model_plan.cpp`)**: recalibrated reserve (`1.20 GiB` base + `0.15 GiB`
+  MTP) reclaiming `~561 MiB` (`68%` → `~74%` experts on TV mode, `~78%` headless) while preserving
+  `~415 MiB` headroom below the `v0.10.0` OOM threshold.
+
+### Fixed
+- **False `ready` status during loading (`stats.cpp`)**: check for `llamacpp:` in `/metrics`
+  instead of `!m.empty()` so `503 Loading model` JSON error responses keep the dashboard in
+  `LOADING` state until the model is ready.
+
 ## [0.10.2]
 
 ### Fixed

@@ -51,6 +51,7 @@
 #include "settings.hpp"
 #include "stats.hpp"
 #include "version.hpp"
+#include "web_dashboard.hpp"
 
 #include <ps5platform/heap.h>
 #include <ps5platform/kernel.h>
@@ -106,6 +107,7 @@ using namespace ps5lm;
 constexpr const char * kTools       = "read_file,write_file,edit_file,file_glob_search,grep_search,get_info";
 constexpr const char * kAssets      = "/app0/assets";
 constexpr int          kPort        = 8081;
+constexpr int          kWebPort     = 8082;
 
 // The app's folder: /data/PS5LM once the HEN opens /data to the title, else
 // its own /download0 (a 256 MiB image: room for the state, not for models).
@@ -1144,23 +1146,45 @@ int main(int, char **) {
     setenv("LLAMA_CACHE", (kDir + "/cache").c_str(), 0);
     std::printf("ps5lm-app: start\n");
 
-    // The screen first: it takes from the same memory as the model.
-    Display display;
-    if (!display.open(1920, 1080)) {
-        std::printf("ps5lm-app: no display\n");
+    // Load settings before Display::open() so headless boot can skip the
+    // OpenGL UI and return ~420 MiB of direct GDDR6 to the Strata MoE cache.
+    Models models;
+    models.settings = load_settings(kSettings.c_str());
+    if (unlink("/data/PS5LM/wake-tv") == 0 || unlink("/data/ps5-drive/wake-tv") == 0) {
+        if (models.settings.headless) {
+            models.settings.headless = false;
+            save_settings(kSettings.c_str(), models.settings);
+            std::printf("ps5lm-app: wake-tv flag cleared headless boot\n");
+        }
     }
-    hui::gfx::Renderer renderer;
+    g_klog.enable(models.settings.kernel_log);
+
+    // The screen first (unless headless boot is enabled): it takes from the
+    // same direct memory pool as the model.
+    Display display;
+    std::unique_ptr<hui::gfx::Renderer> renderer;
     hui::gfx::Font regular, semibold, headline, mono;
     hui::ui::Fonts fonts;
-    const bool ui_ok = renderer.init() && load_font(renderer, "inter-regular.huifont", &regular, &fonts.regular) &&
-                       load_font(renderer, "inter-semibold.huifont", &semibold, &fonts.semibold) &&
-                       load_font(renderer, "montserrat-medium.huifont", &headline, &fonts.display) &&
-                       load_font(renderer, "dejavu-sans-mono.huifont", &mono, &fonts.mono);
-    fonts.pixel = fonts.mono;
-    fonts.hand = fonts.regular;
-    std::printf("ps5lm-app: dashboard %s\n", ui_ok ? "ready" : "failed");
+    bool ui_ok = false;
+    if (models.settings.headless) {
+        sceSystemServiceHideSplashScreen();
+        std::printf("ps5lm-app: headless boot active (skipped TV OpenGL UI, web dashboard on port %d; press Options on controller to restore TV UI)\n",
+                    kWebPort);
+    } else {
+        if (!display.open(1920, 1080)) {
+            std::printf("ps5lm-app: no display\n");
+        } else {
+            renderer = std::make_unique<hui::gfx::Renderer>();
+            ui_ok = renderer->init() && load_font(*renderer, "inter-regular.huifont", &regular, &fonts.regular) &&
+                    load_font(*renderer, "inter-semibold.huifont", &semibold, &fonts.semibold) &&
+                    load_font(*renderer, "montserrat-medium.huifont", &headline, &fonts.display) &&
+                    load_font(*renderer, "dejavu-sans-mono.huifont", &mono, &fonts.mono);
+            fonts.pixel = fonts.mono;
+            fonts.hand  = fonts.regular;
+            std::printf("ps5lm-app: dashboard %s\n", ui_ok ? "ready" : "failed");
+        }
+    }
 
-    Models models;
     for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
         ggml_backend_dev_t dev = ggml_backend_dev_get(i);
         size_t free = 0, total = 0;
@@ -1174,8 +1198,6 @@ int main(int, char **) {
         }
     }
 
-    models.settings = load_settings(kSettings.c_str());
-    g_klog.enable(models.settings.kernel_log);
     const bool sandboxed = kDir != "/data/PS5LM";
     if (sandboxed) {
         set_internal_drive("App storage", kModels, "/mnt/sandbox/download/" + param_field("titleId"));
@@ -1186,6 +1208,12 @@ int main(int, char **) {
     StatsCollector stats;
     stats.start(kPort);
     models.scan(stats);
+
+    std::string last_debug_note = "Logs, settings and the console's state in one file";
+    WebDashboard web_dash;
+    web_dash.set_notes(get_ioprobe_note(), last_debug_note);
+    web_dash.start(kWebPort, kPort, [&] { return stats.snapshot(); }, kLog, kLlamaLog, models.settings,
+                   { ui_ok, false, models.settings.auto_sleep_screen, models.settings.headless });
 
     // Which model: app-args.txt verbatim, else model.txt, which the library
     // writes just before restarting the app for a switch and which is used
@@ -1229,25 +1257,31 @@ int main(int, char **) {
         }
     }
 
-    // Input and sound, as ps5-homebrew-ui's own app does.
+    // Input always opens so Options can wake the TV or exit headless boot.
     hui::ps5::Pad pad;
     pad.open();
     hui::InputTracker tracker;
-    hui::audio::Mixer mixer;
-    hui::ps5::AudioOut audio_out;
-    audio_out.start(mixer);
-    hui::audio::SoundBank sounds;
-    sounds.load(std::string(kAssets) + "/audio/sfx");
+    std::unique_ptr<hui::audio::Mixer> mixer;
+    std::unique_ptr<hui::ps5::AudioOut> audio_out;
+    std::unique_ptr<hui::audio::SoundBank> sounds;
+    std::unique_ptr<Dashboard> dash;
+    if (ui_ok) {
+        mixer = std::make_unique<hui::audio::Mixer>();
+        audio_out = std::make_unique<hui::ps5::AudioOut>();
+        audio_out->start(*mixer);
+        sounds = std::make_unique<hui::audio::SoundBank>();
+        sounds->load(std::string(kAssets) + "/audio/sfx");
+        dash = std::make_unique<Dashboard>(fonts);
+        dash->set_settings(models.settings);
+    }
 
-    Dashboard dash(fonts);
     Market    market;
     market.start(models.budget_gib);
     int  saved_seen = 0;  // downloads finished, as last seen
-    dash.set_settings(models.settings);
-    if (sandboxed && read_lines(kStorageChoice).empty()) {
+    if (dash && sandboxed && read_lines(kStorageChoice).empty()) {
         const long mib = std::strtol(param_field("downloadDataSize").c_str(), nullptr, 10);
-        dash.ask_storage(param_field("titleId"),
-                         mib >= 1024 ? std::to_string(mib / 1024) + " GiB" : std::to_string(mib) + " MiB", firmware());
+        dash->ask_storage(param_field("titleId"),
+                          mib >= 1024 ? std::to_string(mib / 1024) + " GiB" : std::to_string(mib) + " MiB", firmware());
     }
     bool      library_shown = false;  // opened once at launch when no model is loaded
     bool      scratch_warned = false;
@@ -1257,7 +1291,9 @@ int main(int, char **) {
     for (const auto & d : market.snapshot().downloads) {
         // Running already, maybe: the queue's thread starts it at once.
         if (d.state == DownloadState::queued || d.state == DownloadState::running) {
-            dash.show_page(Dashboard::kDownloadsPage);
+            if (dash) {
+                dash->show_page(Dashboard::kDownloadsPage);
+            }
             library_shown = true;  // stay on Downloads, not the library
             break;
         }
@@ -1268,6 +1304,9 @@ int main(int, char **) {
     int64_t last = hui::sys::monotonic_us();
     bool was_serving = false;
     bool rescanning = false;
+    bool manual_screen_sleep = false;
+    bool screen_is_black = false;
+    int64_t last_gen_us = 0;
     uint64_t restart_at = 0;  // the frame to stop the model and restart on, or 0
     for (uint64_t n = 0;; ++n) {
         const int64_t now = hui::sys::monotonic_us();
@@ -1277,6 +1316,9 @@ int main(int, char **) {
         const size_t count = pad.read(samples);
         const hui::InputFrame input = tracker.update(std::span<const hui::PadSample>(samples, count), (uint64_t) now);
         Live live = stats.snapshot();
+        if (live.state == ServerState::generating) {
+            last_gen_us = now;
+        }
         if (g_server_rc >= 0 && live.state != ServerState::failed && live.state != ServerState::no_model) {
             log_memory("after server failed");
             stats.set_state(ServerState::failed);
@@ -1292,58 +1334,88 @@ int main(int, char **) {
             models.publish(stats);
         }
         if (n % 15 == 0) {
-            dash.set_io_probe_note(get_ioprobe_note());
+            const std::string io_note = get_ioprobe_note();
+            if (dash) {
+                dash->set_io_probe_note(io_note);
+            }
+            web_dash.set_notes(io_note, last_debug_note);
         }
-        dash.set_live(live);
-        if (!library_shown && !live.models.empty()) {
-            library_shown = true;
-            if (live.state == ServerState::no_model) {
-                dash.open_library();
+        if (dash) {
+            dash->set_live(live);
+            if (!library_shown && !live.models.empty()) {
+                library_shown = true;
+                if (live.state == ServerState::no_model) {
+                    dash->open_library();
+                }
             }
         }
         feedback.clear();
         // A button pressed from the PC (scripts/ps5lm-app.sh press r1), for
         // testing the screens without a controller in hand.
         hui::InputFrame in = input;
-        if (n % 20 == 10) {
-            const std::string key = take_request_file((kDir + "/press").c_str());
-            const struct {
-                const char *   name;
-                hui::Action    action;
-                hui::Direction nav;
-            } keys[] = {
-                { "up", hui::Action::up, hui::Direction::up },
-                { "down", hui::Action::down, hui::Direction::down },
-                { "left", hui::Action::left, hui::Direction::left },
-                { "right", hui::Action::right, hui::Direction::right },
-                { "cross", hui::Action::confirm, hui::Direction::none },
-                { "circle", hui::Action::back, hui::Direction::none },
-                { "triangle", hui::Action::north, hui::Direction::none },
-                { "square", hui::Action::west, hui::Direction::none },
-                { "l1", hui::Action::page_prev, hui::Direction::none },
-                { "r1", hui::Action::page_next, hui::Direction::none },
-                { "l2", hui::Action::jump_prev, hui::Direction::none },
-                { "r2", hui::Action::jump_next, hui::Direction::none },
-            };
-            for (const auto & k : keys) {
-                if (key == k.name) {
-                    in.connected = true;
-                    in.pressed |= hui::action_bit(k.action);
-                    in.nav = k.nav;
+        if (!ui_ok) {
+            // Headless boot: Options restores the TV UI via a clean restart.
+            if (input.is_pressed(hui::Action::menu) && restart_at == 0) {
+                models.settings.headless = false;
+                save_settings(kSettings.c_str(), models.settings);
+                web_dash.set_settings(models.settings);
+                std::ofstream(kChoice) << (models.running.empty() ? std::string("none") : models.running) << "\n";
+                std::printf("ps5lm-app: Options pressed in headless mode; restoring TV UI\n");
+                restart_at = n + 1;
+            }
+        } else {
+            if (screen_is_black) {
+                if (input.pressed != 0 || input.nav != hui::Direction::none) {
+                    manual_screen_sleep = false;
+                    last_gen_us = 0;
+                    in = {};  // wake press does not activate the focused tile
+                }
+            } else if (input.is_pressed(hui::Action::menu)) {
+                manual_screen_sleep = true;
+                in = {};
+            }
+            if (n % 20 == 10 && !screen_is_black) {
+                const std::string key = take_request_file((kDir + "/press").c_str());
+                const struct {
+                    const char *   name;
+                    hui::Action    action;
+                    hui::Direction nav;
+                } keys[] = {
+                    { "up", hui::Action::up, hui::Direction::up },
+                    { "down", hui::Action::down, hui::Direction::down },
+                    { "left", hui::Action::left, hui::Direction::left },
+                    { "right", hui::Action::right, hui::Direction::right },
+                    { "cross", hui::Action::confirm, hui::Direction::none },
+                    { "circle", hui::Action::back, hui::Direction::none },
+                    { "triangle", hui::Action::north, hui::Direction::none },
+                    { "square", hui::Action::west, hui::Direction::none },
+                    { "l1", hui::Action::page_prev, hui::Direction::none },
+                    { "r1", hui::Action::page_next, hui::Direction::none },
+                    { "l2", hui::Action::jump_prev, hui::Direction::none },
+                    { "r2", hui::Action::jump_next, hui::Direction::none },
+                };
+                for (const auto & k : keys) {
+                    if (key == k.name) {
+                        in.connected = true;
+                        in.pressed |= hui::action_bit(k.action);
+                        in.nav = k.nav;
+                    }
                 }
             }
-        }
-        dash.update(in, dt, feedback);
-        for (const auto & cue : feedback.cues) {
-            if (!models.settings.sounds) {
-                break;
+            if (dash) {
+                dash->update(in, dt, feedback);
+                for (const auto & cue : feedback.cues) {
+                    if (!models.settings.sounds || screen_is_black) {
+                        break;
+                    }
+                    sounds->play(*mixer, cue.set == hui::audio::SoundSet::count ? hui::audio::SoundSet::glass : cue.set, cue);
+                }
             }
-            sounds.play(mixer, cue.set == hui::audio::SoundSet::count ? hui::audio::SoundSet::glass : cue.set, cue);
+            if (feedback.rumble_strength > 0.0f && !screen_is_black) {
+                pad.rumble(feedback.rumble_strength, feedback.rumble_seconds);
+            }
+            pad.tick(dt);
         }
-        if (feedback.rumble_strength > 0.0f) {
-            pad.rumble(feedback.rumble_strength, feedback.rumble_seconds);
-        }
-        pad.tick(dt);
 
         // The scratch folder: its size for the dashboard, and one warning each
         // time it grows past the limit.
@@ -1367,10 +1439,12 @@ int main(int, char **) {
                 models.rescan(stats, false);
                 notify(("PS5LM Strata: " + mv.note).c_str());
             }
-            dash.set_market(std::move(mv));
+            if (dash) {
+                dash->set_market(std::move(mv));
+            }
         }
-        if (dash.page() == Dashboard::kLogsPage && n % 60 == 0) {
-            dash.set_logs(tail_lines(kLog.c_str()), tail_lines(kLlamaLog.c_str()));
+        if (dash && dash->page() == Dashboard::kLogsPage && n % 60 == 0) {
+            dash->set_logs(tail_lines(kLog.c_str()), tail_lines(kLlamaLog.c_str()));
         }
 
         // A settings rescan in the background: say so until it lands.
@@ -1378,34 +1452,143 @@ int main(int, char **) {
             char text[96];
             std::snprintf(text, sizeof(text), "Planning every model again for %uk tokens and the %s cache",
                           models.settings.ctx_cap / 1024, models.settings.kv_type.c_str());
-            dash.set_busy("Applying the new limits", text);
+            if (dash) {
+                dash->set_busy("Applying the new limits", text);
+            }
             rescanning = true;
         } else if (rescanning) {
             rescanning = false;
-            dash.set_busy("");
+            if (dash) {
+                dash->set_busy("");
+            }
         }
         // A restart asked for a few frames ago, once the busy screen is up.
         if (restart_at != 0 && n >= restart_at) {
             std::fflush(nullptr);
+            web_dash.stop();
             models.stop();
             sceSystemServiceLoadExec("/app0/eboot.bin", nullptr);
         }
 
-        Dashboard::Request req = dash.take_request();
+        Dashboard::Request req = dash ? dash->take_request() : Dashboard::Request{};
         if (req.kind == Dashboard::Request::settings) {
             // The planner's limits change every row's plan; the loaded model
             // keeps its settings until it is loaded again.
             // Only the context and cache limits change the plans; rescanning
             // reads every model's header, seconds with a USB drive.
             const Settings was = models.settings;
-            models.settings = dash.settings();
+            models.settings = dash->settings();
             g_klog.enable(models.settings.kernel_log);
             save_settings(kSettings.c_str(), models.settings);
+            web_dash.set_settings(models.settings);
             if (was.ctx_cap != models.settings.ctx_cap || was.kv_type != models.settings.kv_type) {
                 models.rescan(stats);
             }
             std::printf("ps5lm-app: settings saved\n");
+        } else if (req.kind == Dashboard::Request::sleep_screen) {
+            manual_screen_sleep = true;
+        } else if (req.kind == Dashboard::Request::toggle_headless) {
+            models.settings = dash->settings();
+            save_settings(kSettings.c_str(), models.settings);
+            web_dash.set_settings(models.settings);
+            manual_screen_sleep = false;
+            screen_is_black = false;
+            std::ofstream(kChoice) << (models.running.empty() ? std::string("none") : models.running) << "\n";
+            std::printf("ps5lm-app: restarting for headless=%d\n", models.settings.headless ? 1 : 0);
+            if (dash) {
+                dash->set_busy(models.settings.headless ? "Switching to headless boot" : "Restoring TV dashboard",
+                               models.settings.headless ? "Restarting without TV OpenGL UI; manage at :8082"
+                                                        : "Restarting with TV OpenGL UI");
+            }
+            restart_at = n + (ui_ok ? 3 : 1);
         }
+
+        // Drain remote commands from the port 8082 web dashboard.
+        WebCommand wcmd;
+        while (web_dash.pop_command(wcmd)) {
+            switch (wcmd.kind) {
+                case WebCommand::Kind::screen_sleep:
+                    manual_screen_sleep = wcmd.bool_val;
+                    if (!wcmd.bool_val) {
+                        last_gen_us = 0;
+                    }
+                    break;
+                case WebCommand::Kind::set_settings: {
+                    bool headless_changed = false;
+                    bool planner_changed  = false;
+                    if (apply_settings_json_patch(models.settings, wcmd.text, headless_changed, planner_changed)) {
+                        save_settings(kSettings.c_str(), models.settings);
+                        g_klog.enable(models.settings.kernel_log);
+                        if (dash) {
+                            dash->set_settings(models.settings);
+                        }
+                        web_dash.set_settings(models.settings);
+                        if (planner_changed) {
+                            models.rescan(stats, ui_ok && !screen_is_black);
+                        }
+                        if (headless_changed) {
+                            manual_screen_sleep = false;
+                            screen_is_black = false;
+                            std::ofstream(kChoice) << (models.running.empty() ? std::string("none") : models.running) << "\n";
+                            std::printf("ps5lm-app: web requested headless=%d; restarting\n", models.settings.headless ? 1 : 0);
+                            if (dash) {
+                                dash->set_busy(models.settings.headless ? "Switching to headless boot" : "Restoring TV dashboard",
+                                               models.settings.headless ? "Restarting without TV OpenGL UI; manage at :8082"
+                                                                        : "Restarting with TV OpenGL UI");
+                            }
+                            restart_at = n + (ui_ok ? 3 : 1);
+                        }
+                        std::printf("ps5lm-app: settings updated via web dashboard\n");
+                    }
+                    break;
+                }
+                case WebCommand::Kind::load:
+                    if (req.kind == Dashboard::Request::none) {
+                        req = { Dashboard::Request::load, wcmd.text };
+                    }
+                    break;
+                case WebCommand::Kind::unload:
+                    if (req.kind == Dashboard::Request::none) {
+                        req = { Dashboard::Request::unload, "" };
+                    }
+                    break;
+                case WebCommand::Kind::io_probe:
+                    if (req.kind == Dashboard::Request::none) {
+                        req = { Dashboard::Request::io_probe, "" };
+                    }
+                    break;
+                case WebCommand::Kind::clear_scratch:
+                    if (req.kind == Dashboard::Request::none) {
+                        req = { Dashboard::Request::clear_scratch, "" };
+                    }
+                    break;
+                case WebCommand::Kind::debug_report:
+                    if (req.kind == Dashboard::Request::none) {
+                        req = { Dashboard::Request::debug_report, "" };
+                    }
+                    break;
+                case WebCommand::Kind::rescan:
+                    models.rescan(stats, false);
+                    break;
+                case WebCommand::Kind::restart:
+                    std::ofstream(kChoice) << (models.running.empty() ? std::string("none") : models.running) << "\n";
+                    if (dash) {
+                        dash->set_busy("Restarting PS5LM Strata", "Reloading the title cleanly");
+                    }
+                    restart_at = n + (ui_ok ? 3 : 1);
+                    break;
+                case WebCommand::Kind::quit:
+                    std::printf("ps5lm-app: quit requested via web dashboard\n");
+                    std::fflush(nullptr);
+                    web_dash.stop();
+                    models.stop();
+                    sceSystemServiceLoadExec("exit", nullptr);
+                    break;
+                default:
+                    break;
+            }
+        }
+
         switch (req.kind) {
             case Dashboard::Request::market_search: market.search(req.path); break;
             case Dashboard::Request::market_open: market.open_repo(req.repo); break;
@@ -1428,8 +1611,10 @@ int main(int, char **) {
                     market.enqueue(job, free_gib(job.dir))) {
                     std::ofstream(kChoice) << "none\n";
                     std::printf("ps5lm-app: restarting to download %s/%s without a model\n", job.repo.c_str(), job.file.c_str());
-                    dash.set_busy("Unloading " + base_name(models.running), "The app restarts without it, then the download starts");
-                    restart_at = n + 3;
+                    if (dash) {
+                        dash->set_busy("Unloading " + base_name(models.running), "The app restarts without it, then the download starts");
+                    }
+                    restart_at = n + (ui_ok ? 3 : 1);
                 }
                 break;
             }
@@ -1467,16 +1652,21 @@ int main(int, char **) {
             }
         }
         if (req.kind == Dashboard::Request::debug_report) {
-            if (dash.settings().debug_report_seen && !models.settings.debug_report_seen) {
+            if (dash && dash->settings().debug_report_seen && !models.settings.debug_report_seen) {
                 models.settings.debug_report_seen = true;  // the popup was confirmed: not again
                 save_settings(kSettings.c_str(), models.settings);
+                web_dash.set_settings(models.settings);
             }
             const std::string p = write_debug_report(live, data, models.settings.kernel_log);
             // Over FTP the app's own space is under its sandbox.
             const std::string ftp = p.rfind("/download0/", 0) == 0
                                         ? "/mnt/sandbox/" + param_field("titleId") + "_000" + p
                                         : p;
-            dash.set_debug_note(p.empty() ? "Could not save it" : "Saved " + p.substr(p.find_last_of('/') + 1));
+            last_debug_note = p.empty() ? "Could not save it" : "Saved " + p.substr(p.find_last_of('/') + 1);
+            if (dash) {
+                dash->set_debug_note(last_debug_note);
+            }
+            web_dash.set_notes(get_ioprobe_note(), last_debug_note);
             const bool klog = models.settings.kernel_log;
             notify(p.empty() ? "PS5LM Strata: the debug report could not be saved"
                              : ("PS5LM Strata: debug report saved" + std::string(klog ? ", with the kernel log" : "") +
@@ -1488,6 +1678,7 @@ int main(int, char **) {
         } else if (req.kind == Dashboard::Request::storage_hen) {
             // Closed, for the HEN to be set up; the next start asks again.
             std::fflush(nullptr);
+            web_dash.stop();
             sceSystemServiceLoadExec("exit", nullptr);
         }
         if (req.kind == Dashboard::Request::unload || req.kind == Dashboard::Request::load) {
@@ -1502,39 +1693,62 @@ int main(int, char **) {
             }
             std::printf("ps5lm-app: restarting for %s\n", req.kind == Dashboard::Request::load ? req.path.c_str() : "no model");
             const bool loaded = !models.running.empty();
-            if (req.kind == Dashboard::Request::load) {
-                dash.set_busy(loaded ? "Switching models" : "Loading " + base_name(req.path),
-                              loaded ? "Unloading " + base_name(models.running) + ", then the app restarts with " + base_name(req.path)
-                                     : "The app restarts to give the model the whole memory");
-            } else {
-                dash.set_busy("Unloading " + base_name(models.running), "The app restarts without a model, about 30 seconds");
+            if (dash) {
+                if (req.kind == Dashboard::Request::load) {
+                    dash->set_busy(loaded ? "Switching models" : "Loading " + base_name(req.path),
+                                   loaded ? "Unloading " + base_name(models.running) + ", then the app restarts with " + base_name(req.path)
+                                          : "The app restarts to give the model the whole memory");
+                } else {
+                    dash->set_busy("Unloading " + base_name(models.running), "The app restarts without a model, about 30 seconds");
+                }
             }
-            restart_at = n + 3;  // three frames with the busy screen on the TV first
+            restart_at = n + (ui_ok ? 3 : 1);  // frames with the busy screen on the TV first
         }
 
         if (ui_ok) {
-            frame.backdrop = {};
-            frame.scene.clear();
-            frame.overlay.clear();
-            frame.glass = false;
-            frame.glass_texture = renderer.glass_texture();
-            dash.draw(frame);
-            renderer.begin();
-            renderer.backdrop(frame.backdrop);
-            renderer.draw(frame.scene);
-            if (frame.glass) {
-                renderer.glass();
+            const bool auto_sleeping = models.settings.auto_sleep_screen && last_gen_us > 0 && (now - last_gen_us) < 3000000;
+            const bool want_sleep = manual_screen_sleep || auto_sleeping;
+            if (want_sleep && !screen_is_black) {
+                display.clear(0.0f, 0.0f, 0.0f);
+                display.swap();
+                display.clear(0.0f, 0.0f, 0.0f);
+                display.swap();
+                screen_is_black = true;
+                std::printf("ps5lm-app: TV screen sleeping\n");
+            } else if (!want_sleep && screen_is_black) {
+                screen_is_black = false;
+                std::printf("ps5lm-app: TV screen awake\n");
             }
-            renderer.draw(frame.overlay);
-            display.present(renderer);
-            if (n % 60 == 45 && !take_request_file((kDir + "/screenshot").c_str()).empty()) {
-                const bool ok = save_screen((kDir + "/screen.bmp").c_str(), display.width(), display.height());
-                std::printf("ps5lm-app: screenshot %s\n", ok ? "saved" : "failed");
+            web_dash.set_display_state({ ui_ok, screen_is_black, models.settings.auto_sleep_screen, models.settings.headless });
+            if (screen_is_black) {
+                sceKernelUsleep(80000);
+            } else {
+                frame.backdrop = {};
+                frame.scene.clear();
+                frame.overlay.clear();
+                frame.glass = false;
+                frame.glass_texture = renderer->glass_texture();
+                dash->draw(frame);
+                renderer->begin();
+                renderer->backdrop(frame.backdrop);
+                renderer->draw(frame.scene);
+                if (frame.glass) {
+                    renderer->glass();
+                }
+                renderer->draw(frame.overlay);
+                display.present(*renderer);
+                if (n % 60 == 45 && !take_request_file((kDir + "/screenshot").c_str()).empty()) {
+                    const bool ok = save_screen((kDir + "/screen.bmp").c_str(), display.width(), display.height());
+                    std::printf("ps5lm-app: screenshot %s\n", ok ? "saved" : "failed");
+                }
+                display.swap();
+                if (n == 0) {
+                    sceSystemServiceHideSplashScreen();  // the first picture is up
+                }
             }
-        }
-        display.swap();
-        if (n == 0) {
-            sceSystemServiceHideSplashScreen();  // the first picture is up
+        } else {
+            web_dash.set_display_state({ false, true, models.settings.auto_sleep_screen, models.settings.headless });
+            sceKernelUsleep(50000);
         }
         if (n % 60 == 0) {
             quit_if_asked();

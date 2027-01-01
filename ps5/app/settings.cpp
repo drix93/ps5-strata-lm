@@ -3,9 +3,28 @@
 
 #include <nlohmann/json.hpp>
 
+#include <array>
 #include <fstream>
 
 namespace ps5lm {
+
+namespace {
+
+bool valid_kv_type(const std::string & v) {
+    return v == "auto" || v == "f16" || v == "q8_0" || v == "q4_0";
+}
+
+bool valid_ctx_cap(uint32_t v) {
+    constexpr std::array<uint32_t, 6> kAllowed = { 4096, 8192, 16384, 32768, 65536, 131072 };
+    for (uint32_t c : kAllowed) {
+        if (v == c) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
 
 Settings load_settings(const char * path) {
     Settings      s;
@@ -27,6 +46,8 @@ Settings load_settings(const char * path) {
     s.download_dir  = j.value("download_dir", s.download_dir);
     s.kernel_log    = j.value("kernel_log", s.kernel_log);
     s.debug_report_seen = j.value("debug_report_seen", s.debug_report_seen);
+    s.auto_sleep_screen = j.value("auto_sleep_screen", s.auto_sleep_screen);
+    s.headless      = j.value("headless", s.headless);
     return s;
 }
 
@@ -36,10 +57,85 @@ bool save_settings(const char * path, const Settings & s) {
         { "kv_type", s.kv_type },     { "sounds", s.sounds },       { "tools", s.tools },
         { "scratch_limit_gib", s.scratch_limit_gib }, { "download_dir", s.download_dir },
         { "kernel_log", s.kernel_log }, { "debug_report_seen", s.debug_report_seen },
+        { "auto_sleep_screen", s.auto_sleep_screen }, { "headless", s.headless },
     };
     std::ofstream out(path);
     out << j.dump(2) << "\n";
     return (bool) out;
+}
+
+bool apply_settings_json_patch(Settings & s, const std::string & patch_json,
+                               bool & headless_changed, bool & planner_changed) {
+    headless_changed = false;
+    planner_changed  = false;
+    const nlohmann::json j = nlohmann::json::parse(patch_json, nullptr, false);
+    if (!j.is_object()) {
+        return false;
+    }
+
+    // Validate constrained fields before mutating s.
+    if (j.contains("kv_type")) {
+        if (!j["kv_type"].is_string() || !valid_kv_type(j["kv_type"].get<std::string>())) {
+            return false;
+        }
+    }
+    if (j.contains("ctx_cap")) {
+        if (!j["ctx_cap"].is_number_unsigned() && !j["ctx_cap"].is_number_integer()) {
+            return false;
+        }
+        const int64_t raw = j["ctx_cap"].get<int64_t>();
+        if (raw < 0 || !valid_ctx_cap(static_cast<uint32_t>(raw))) {
+            return false;
+        }
+    }
+    if (j.contains("scratch_limit_gib")) {
+        if (!j["scratch_limit_gib"].is_number_unsigned() && !j["scratch_limit_gib"].is_number_integer()) {
+            return false;
+        }
+        const int64_t raw = j["scratch_limit_gib"].get<int64_t>();
+        if (raw < 1 || raw > 100) {
+            return false;
+        }
+    }
+
+    const Settings before = s;
+    if (j.contains("auto_load") && j["auto_load"].is_boolean()) {
+        s.auto_load = j["auto_load"].get<bool>();
+    }
+    if (j.contains("default_model") && j["default_model"].is_string()) {
+        s.default_model = j["default_model"].get<std::string>();
+    }
+    if (j.contains("ctx_cap")) {
+        s.ctx_cap = static_cast<uint32_t>(j["ctx_cap"].get<int64_t>());
+    }
+    if (j.contains("kv_type")) {
+        s.kv_type = j["kv_type"].get<std::string>();
+    }
+    if (j.contains("sounds") && j["sounds"].is_boolean()) {
+        s.sounds = j["sounds"].get<bool>();
+    }
+    if (j.contains("tools") && j["tools"].is_boolean()) {
+        s.tools = j["tools"].get<bool>();
+    }
+    if (j.contains("scratch_limit_gib")) {
+        s.scratch_limit_gib = static_cast<uint32_t>(j["scratch_limit_gib"].get<int64_t>());
+    }
+    if (j.contains("download_dir") && j["download_dir"].is_string()) {
+        s.download_dir = j["download_dir"].get<std::string>();
+    }
+    if (j.contains("kernel_log") && j["kernel_log"].is_boolean()) {
+        s.kernel_log = j["kernel_log"].get<bool>();
+    }
+    if (j.contains("auto_sleep_screen") && j["auto_sleep_screen"].is_boolean()) {
+        s.auto_sleep_screen = j["auto_sleep_screen"].get<bool>();
+    }
+    if (j.contains("headless") && j["headless"].is_boolean()) {
+        s.headless = j["headless"].get<bool>();
+    }
+
+    headless_changed = (s.headless != before.headless);
+    planner_changed  = (s.ctx_cap != before.ctx_cap || s.kv_type != before.kv_type);
+    return true;
 }
 
 }  // namespace ps5lm

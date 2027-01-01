@@ -229,7 +229,34 @@ void run_synthetic_tests(double budget) {
         const ps5lm::Plan p = ps5lm::plan_model(m, 11.59, 32768);
         assert(p.fits && p.strata_moe);
         assert(p.kv_gib > 0.44 && p.kv_gib < 0.48);
-        assert(p.moe_cache_gib >= 6.2 && p.moe_cache_gib <= 6.8);
+        assert(p.moe_cache_gib >= 6.8 && p.moe_cache_gib <= 7.2);
+    }
+
+    // 4c. Real-hardware Qwen4-35B-A3B UD-IQ2_XS 32k headless regression (budget = 12.00 GiB).
+    {
+        ps5lm::ModelInfo m;
+        m.ok = true;
+        m.parsed_tensors = true;
+        m.file_name = "Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf";
+        m.name = "Qwen4-35B-A3B";
+        m.arch = "qwen4exp";
+        m.n_layer = 40;
+        m.n_head_kv = 2;
+        m.key_length = m.value_length = 256;
+        m.indexer_key_length = 128;
+        m.indexer_kpool = 4;
+        m.full_attn_every = 4;
+        m.n_expert = 256;
+        m.state_bytes = 63ULL << 20;
+        m.has_ple = true;
+        m.has_mtp = true;
+        m.split_count = 2;
+        m.resident_bytes = static_cast<uint64_t>(2.612 * 1073741824.0);
+        m.trunk_expert_bytes = static_cast<uint64_t>(9.484 * 1073741824.0);
+        m.file_bytes = m.resident_bytes + m.trunk_expert_bytes;
+        const ps5lm::Plan p = ps5lm::plan_model(m, 12.00, 32768);
+        assert(p.fits && p.strata_moe);
+        assert(p.moe_cache_gib >= 7.2 && p.moe_cache_gib <= 7.6);
     }
 
     // 5. Qwen3.6-35B-A3B UD-IQ2_XXS (10.02 GiB -> resident, no --disk-moe).

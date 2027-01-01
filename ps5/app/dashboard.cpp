@@ -171,7 +171,7 @@ constexpr int          kMarketRows = 9;
 // ---- Settings: categories of rows, after the kit's "Control Room" ---------------
 
 enum class Setting : int { auto_load, default_model, ctx_cap, kv_type, sounds, tools, scratch_limit, clear_scratch, download_dir,
-                           debug_report, kernel_log, io_probe };
+                           debug_report, kernel_log, io_probe, sleep_screen, auto_sleep_screen, headless };
 
 struct SettingRow {
     Setting      id;
@@ -207,11 +207,16 @@ constexpr SettingCategory kCategories[] = {
         { Setting::kernel_log, "Kernel log in reports", "Collects klogsrv's log from launch. It names other apps and can show network addresses and account IDs." },
         { Setting::io_probe, "NVMe I/O probe", "Measures random 0.5-2 MiB read speed and saves /data/ps5-drive/ioprobe-results.txt." } },
       5 },
+    { "Display", "Save GPU time and GDDR6 for Strata; control remotely at :8082.",
+      { { Setting::sleep_screen, "Sleep TV screen now", "Blanks the TV and stops 60 Hz UI rendering. Options or any button wakes it." },
+        { Setting::auto_sleep_screen, "Auto-sleep while generating", "Automatically sleeps the TV while generating and wakes 3 s after." },
+        { Setting::headless, "Headless boot (+420 MiB)", "Skips TV OpenGL UI on launch to expand Strata cache. Restarts app; Options restores TV." } },
+      3 },
     { "Credits", "PS5LM Strata is built on open-source GPL-3.0 work by these authors.",
       {},
       0 },
 };
-constexpr int kCategoryCount = 5;
+constexpr int kCategoryCount = 6;
 
 constexpr uint32_t     kCtxSteps[] = { 4096, 8192, 16384, 32768, 65536, 131072 };
 constexpr const char * kKvSteps[] = { "auto", "f16", "q8_0", "q4_0" };
@@ -431,11 +436,19 @@ std::string setting_text(const Settings & s, Setting id, const std::vector<Model
 }
 
 bool is_toggle(Setting id) {
-    return id == Setting::auto_load || id == Setting::sounds || id == Setting::tools || id == Setting::kernel_log;
+    return id == Setting::auto_load || id == Setting::sounds || id == Setting::tools ||
+           id == Setting::kernel_log || id == Setting::auto_sleep_screen || id == Setting::headless;
 }
 
 bool toggle_value(const Settings & s, Setting id) {
-    return id == Setting::auto_load ? s.auto_load : id == Setting::sounds ? s.sounds : id == Setting::kernel_log ? s.kernel_log : s.tools;
+    switch (id) {
+        case Setting::auto_load:         return s.auto_load;
+        case Setting::sounds:            return s.sounds;
+        case Setting::kernel_log:        return s.kernel_log;
+        case Setting::auto_sleep_screen: return s.auto_sleep_screen;
+        case Setting::headless:          return s.headless;
+        default:                         return s.tools;
+    }
 }
 
 constexpr uint32_t kScratchSteps[] = { 1, 2, 5, 10, 20 };
@@ -507,8 +520,12 @@ bool step_setting(Settings & s, Setting id, int dir, const std::vector<ModelRow>
         case Setting::sounds: s.sounds = !s.sounds; return true;
         case Setting::tools: s.tools = !s.tools; return true;
         case Setting::kernel_log: s.kernel_log = !s.kernel_log; return true;
+        case Setting::auto_sleep_screen: s.auto_sleep_screen = !s.auto_sleep_screen; return true;
+        case Setting::headless: s.headless = !s.headless; return true;
         case Setting::clear_scratch: return false;
         case Setting::debug_report: return false;
+        case Setting::io_probe: return false;
+        case Setting::sleep_screen: return false;
         case Setting::download_dir: {
             // Each mounted drive in turn; a missing one counts as before the first.
             int at = -1;
@@ -531,19 +548,22 @@ bool step_setting(Settings & s, Setting id, int dir, const std::vector<ModelRow>
 }  // namespace
 
 void Dashboard::update_settings(const hui::InputFrame & input, ui::Feedback & feedback) {
-    if (debug_confirm_ || klog_confirm_) {
+    if (debug_confirm_ || klog_confirm_ || headless_confirm_) {
         if (input.is_pressed(Action::confirm)) {
             if (debug_confirm_) {
                 settings_.debug_report_seen = true;
                 request_ = { Request::debug_report, "" };
+            } else if (headless_confirm_) {
+                settings_.headless = true;
+                request_ = { Request::toggle_headless, "" };
             } else {
                 settings_.kernel_log = true;
                 request_ = { Request::settings, "" };
             }
-            debug_confirm_ = klog_confirm_ = false;
+            debug_confirm_ = klog_confirm_ = headless_confirm_ = false;
             feedback.play(hui::audio::Cue::saved);
         } else if (input.is_pressed(Action::back)) {
-            debug_confirm_ = klog_confirm_ = false;
+            debug_confirm_ = klog_confirm_ = headless_confirm_ = false;
             feedback.play(hui::audio::Cue::back);
         }
         return;
@@ -580,13 +600,14 @@ void Dashboard::update_settings(const hui::InputFrame & input, ui::Feedback & fe
         }
     }
     const Setting id = c.rows[setting_row_].id;
-    if (id == Setting::clear_scratch || id == Setting::debug_report || id == Setting::io_probe) {
+    if (id == Setting::clear_scratch || id == Setting::debug_report || id == Setting::io_probe || id == Setting::sleep_screen) {
         if (input.is_pressed(Action::confirm) && id == Setting::debug_report && !settings_.debug_report_seen) {
             debug_confirm_ = true;  // what a report holds, once, before the first
             feedback.play(hui::audio::Cue::modal_open);
         } else if (input.is_pressed(Action::confirm)) {
             request_ = { id == Setting::clear_scratch ? Request::clear_scratch
                          : id == Setting::io_probe    ? Request::io_probe
+                         : id == Setting::sleep_screen ? Request::sleep_screen
                                                       : Request::debug_report,
                          "" };
             feedback.play(hui::audio::Cue::saved);
@@ -618,8 +639,11 @@ void Dashboard::update_settings(const hui::InputFrame & input, ui::Feedback & fe
         if (dir > 0 && id == Setting::kernel_log && !settings_.kernel_log) {
             klog_confirm_ = true;  // on only after the popup says what it does
             feedback.play(hui::audio::Cue::modal_open);
+        } else if (dir > 0 && id == Setting::headless && !settings_.headless) {
+            headless_confirm_ = true;
+            feedback.play(hui::audio::Cue::modal_open);
         } else if (dir != 0 && step_setting(settings_, id, dir, live_.models, live_.drives)) {
-            request_ = { Request::settings, "" };
+            request_ = { id == Setting::headless ? Request::toggle_headless : Request::settings, "" };
             feedback.play(is_toggle(id) ? hui::audio::Cue::toggle : hui::audio::Cue::slider, 1.0f + 0.05f * (float) dir);
         } else if (dir != 0 && !input.nav_repeat) {
             feedback.play(hui::audio::Cue::error, 1.0f, 0.0f, 0.6f);
@@ -1204,7 +1228,7 @@ void Dashboard::draw_header(gfx::DrawList & list) const {
     const float y = 124 - 10.0f * (1.0f - in);
     float       w = ui::text(list, fonts_.display, "PS5LM", kGridX - 3, y, 56, kInk);
     w += ui::text(list, fonts_.display, " Strata", kGridX - 3 + w, y, 56, kBrand);
-    std::string sub = "v" PS5LM_VERSION "  \xC2\xB7  " + live_.address;
+    std::string sub = "v" PS5LM_VERSION "  \xC2\xB7  " + live_.address + "  \xC2\xB7  web :8082";
     ui::text(list, fonts_.regular, sub, kGridX + w + 24, y, 24, kInk.with_alpha(kMuted));
 
     const char * word  = state_word(live_.state);
@@ -1657,12 +1681,14 @@ void Dashboard::draw_settings(gfx::DrawList & list) const {
             list.rounded_rect(thumb, 17, on ? kPanelBottom : kInk);
             ui::text(list, f.regular, on ? "On" : "Off", pill.x - 20, row.cy() + 8, 24,
                      kInk.with_alpha(focused ? 0.95f : 0.66f), gfx::Align::right);
-        } else if (sr.id == Setting::clear_scratch || sr.id == Setting::debug_report || sr.id == Setting::io_probe) {
+        } else if (sr.id == Setting::clear_scratch || sr.id == Setting::debug_report || sr.id == Setting::io_probe ||
+                   sr.id == Setting::sleep_screen) {
             // An action row: what it would delete, the last report/probe, and a chevron.
             char t[48];
             std::snprintf(t, sizeof(t), "%.2f GiB in the folder", live_.scratch_gib);
             const std::string v = sr.id == Setting::clear_scratch ? std::string(t)
                                   : sr.id == Setting::io_probe    ? io_probe_note_
+                                  : sr.id == Setting::sleep_screen ? std::string("Options also toggles")
                                                                   : debug_note_;
             ui::text(list, f.regular, f.regular.font->fit(v, 24, 620), right - 34, row.cy() + 8, 24,
                      kInk.with_alpha(focused ? 0.8f : 0.55f), gfx::Align::right);
@@ -2023,7 +2049,8 @@ void Dashboard::draw_hints(DashboardFrame & frame) const {
         ui::draw_hints(frame.overlay, fonts_, style, model ? hints : hints + 1, model ? 2 : 1, kGridX + kGridW, true);
     } else if (page_ == 1) {
         const Setting row_id = kCategories[setting_category_].rows[setting_row_].id;
-        const bool action = row_id == Setting::clear_scratch || row_id == Setting::debug_report;
+        const bool action = row_id == Setting::clear_scratch || row_id == Setting::debug_report ||
+                            row_id == Setting::io_probe || row_id == Setting::sleep_screen;
         const bool toggle = in_rows_ && (is_toggle(row_id) || action);
         if (!in_rows_) {
             const ui::Hint hints[] = { { ui::Button::dpad, "Choose" }, { ui::Button::cross, "Open" } };
@@ -2032,6 +2059,8 @@ void Dashboard::draw_hints(DashboardFrame & frame) const {
             const ui::Hint hints[] = { { ui::Button::dpad, "Change" },
                                        { ui::Button::cross, row_id == Setting::clear_scratch  ? "Clear"
                                                             : row_id == Setting::debug_report ? "Save"
+                                                            : row_id == Setting::io_probe     ? "Run"
+                                                            : row_id == Setting::sleep_screen ? "Sleep"
                                                                                               : "Switch" },
                                        { ui::Button::circle, "Back" } };
             const ui::Hint plain[] = { { ui::Button::dpad, "Change" }, { ui::Button::circle, "Back" } };
@@ -2145,6 +2174,14 @@ void Dashboard::draw(DashboardFrame & frame) const {
                     "Turn it on when someone asks for the kernel log, reproduce the problem, save a report, then turn it "
                     "off. A restart for a model starts the collection again.",
                     "Turn it on", "Keep it off");
+    } else if (headless_confirm_) {
+        draw_notice(frame.overlay, "HEADLESS BOOT", "Restart without the TV OpenGL dashboard?",
+                    "PS5LM Strata will skip initializing the TV display on launch to reclaim about 420 MiB of direct "
+                    "GDDR6 memory for the Strata MoE expert cache. Everything stays controllable from any PC or phone "
+                    "browser at port 8082 (the exact same Pulse dashboard, models, settings, and logs).",
+                    "To bring the TV dashboard back anytime, press Options on the DualSense controller, toggle Headless "
+                    "Boot off at :8082, or drop a wake-tv file in /data/PS5LM or /data/ps5-drive.",
+                    "Restart headless", "Cancel");
     } else {
         draw_hints(frame);
     }
