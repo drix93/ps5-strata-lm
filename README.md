@@ -141,6 +141,7 @@ A jailbroken PS5 (tested on **CFI-1015A, FW `14.42`**), with:
 
 1. Download `ps5lm-strata-vX.Y.Z.zip` from **[drix93/ps5-strata-lm Releases](https://github.com/drix93/ps5-strata-lm/releases)** and verify it against its `.sha256`.
 2. Unzip and copy the `PPSA99582` folder to `/data/homebrew/PPSA99582` (via FTP or PS5Upload). ShadowMountPlus registers **PS5LM Strata** on the home screen.
+   *(Optional one-drop USB install: copy `PS5LM-Strata-vX.Y.Z.exfat` from the release into `/homebrew/` on an exFAT USB drive for ShadowMountPlus auto-mounting.)*
 3. Copy `.gguf` models to `/data/PS5LM/models`, `/data/ps5-drive/models`, `/data/homebrew/PPSA99582/models`, or `PS5LM/models` on USB/M.2 — or download them directly in **Get models**.
 4. **Future updates need no uninstall and no reboot:** open **Settings > Updates** on the TV or `:8082` when the Settings tab pulses emerald-teal, and click **Install update & restart**.
 

@@ -1,0 +1,200 @@
+name: Publish Release (ZIP + exFAT)
+
+on:
+  push:
+    tags:
+      - 'v*'
+      - '!v*-ci'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v0.10.14)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    name: Publish clean GitHub Release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      INPUT_TAG: ${{ inputs.tag }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install exFAT & archive tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y exfatprogs exfat-fuse unzip python3
+
+      - name: Validate tag, version, and immutability
+        id: meta
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "error: expected tag vX.Y.Z, got '$TAG'" >&2
+            exit 1
+          fi
+          TAG_VER="${TAG#v}"
+          VERSION=$(sed -n 's/^#define PS5LM_VERSION "\(.*\)"$/\1/p' ps5/app/version.hpp)
+          if [ "$TAG_VER" != "$VERSION" ]; then
+            echo "error: tag version ($TAG_VER) != ps5/app/version.hpp ($VERSION)" >&2
+            exit 1
+          fi
+          IFS=. read -r major minor patch <<< "$VERSION"
+          CONTENT_VER=$(printf '%02d.%03d.%03d' $((major + 1)) "$minor" "$patch")
+          python3 - "$CONTENT_VER" <<'PYEOF'
+          import json, sys
+          want = sys.argv[1]
+          p = json.load(open("ps5/app/sce_sys/param.json", encoding="utf-8"))
+          if p.get("titleId") != "PPSA99582":
+              raise SystemExit(f"unexpected titleId: {p.get('titleId')}")
+          if p.get("contentVersion") != want:
+              raise SystemExit(f"param.json contentVersion {p.get('contentVersion')} != expected {want}")
+          print(f"Verified param.json: {p['titleId']} contentVersion={want}")
+          PYEOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "error: release $TAG already exists (releases are immutable)" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "content_version=$CONTENT_VER" >> "$GITHUB_OUTPUT"
+          echo "ci_tag=v${VERSION}-ci" >> "$GITHUB_OUTPUT"
+
+      - name: Download & verify rolling CI assets
+        run: |
+          set -euo pipefail
+          CI_TAG="${{ steps.meta.outputs.ci_tag }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          CONTENT_VER="${{ steps.meta.outputs.content_version }}"
+          mkdir -p ci_in work release_out
+          gh release download "$CI_TAG" --dir ci_in \
+            -p "ps5lm-strata-v${VERSION}.zip" \
+            -p "ps5lm-strata-v${VERSION}.zip.sha256" \
+            -p "eboot.bin" \
+            -p "param.json" \
+            -p "icon0.png" \
+            -p "ps5-exporter.elf" \
+            -p "ps5-exporter-NOTICE.txt" \
+            -p "ioprobe.elf"
+          (cd ci_in && sha256sum -c "ps5lm-strata-v${VERSION}.zip.sha256")
+          python3 - <<'PYEOF'
+          import pathlib, struct
+          p = pathlib.Path("ci_in/eboot.bin")
+          sz = p.stat().st_size
+          if sz <= 1024 * 1024:
+              raise SystemExit(f"eboot.bin too small: {sz}")
+          with p.open("rb") as f:
+              magic = struct.unpack("<I", f.read(4))[0]
+          if magic != 0x1D3D154F:
+              raise SystemExit(f"bad fSELF magic: 0x{magic:08x}")
+          print(f"Verified fSELF eboot.bin: magic=0x{magic:08x} size={sz}")
+          PYEOF
+          unzip -q "ci_in/ps5lm-strata-v${VERSION}.zip" -d work
+          python3 - "$CONTENT_VER" <<'PYEOF'
+          import json, sys
+          want = sys.argv[1]
+          p = json.load(open("work/PPSA99582/sce_sys/param.json", encoding="utf-8"))
+          if p.get("titleId") != "PPSA99582":
+              raise SystemExit(f"zip titleId mismatch: {p.get('titleId')}")
+          if p.get("contentVersion") != want:
+              raise SystemExit(f"zip contentVersion {p.get('contentVersion')} != expected {want}")
+          print(f"Verified zip param.json: PPSA99582 contentVersion={want}")
+          PYEOF
+
+      - name: Build 64K exFAT image & regenerate update-manifest.json
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          CONTENT_VER="${{ steps.meta.outputs.content_version }}"
+          EXFAT="PS5LM-Strata-v${VERSION}.exfat"
+          sudo bash scripts/make-exfat.sh work/PPSA99582 "release_out/${EXFAT}" PS5LMSTRATA 64K
+          sudo chown "$(id -u):$(id -g)" "release_out/${EXFAT}"
+          (cd release_out && sha256sum "${EXFAT}" > "${EXFAT}.sha256")
+          cp -f \
+            "ci_in/ps5lm-strata-v${VERSION}.zip" \
+            "ci_in/ps5lm-strata-v${VERSION}.zip.sha256" \
+            "ci_in/eboot.bin" \
+            "ci_in/param.json" \
+            "ci_in/icon0.png" \
+            "ci_in/ps5-exporter.elf" \
+            "ci_in/ps5-exporter-NOTICE.txt" \
+            "ci_in/ioprobe.elf" \
+            release_out/
+          python3 - "$VERSION" "$CONTENT_VER" "$TAG" <<'PYEOF'
+          import hashlib, json, pathlib, sys
+          version, content, tag = sys.argv[1:4]
+          out = pathlib.Path("release_out")
+          files = []
+          for rel, asset in (
+              ("eboot.bin", "eboot.bin"),
+              ("sce_sys/param.json", "param.json"),
+              ("sce_sys/icon0.png", "icon0.png"),
+              ("payloads/ps5-exporter.elf", "ps5-exporter.elf"),
+              ("payloads/ps5-exporter-NOTICE.txt", "ps5-exporter-NOTICE.txt"),
+          ):
+              data = (out / asset).read_bytes()
+              files.append({
+                  "path": rel,
+                  "asset": asset,
+                  "size": len(data),
+                  "sha256": hashlib.sha256(data).hexdigest(),
+              })
+          manifest = {
+              "version": version,
+              "contentVersion": content,
+              "titleId": "PPSA99582",
+              "tag": tag,
+              "notes": f"PS5LM Strata v{version}",
+              "files": files,
+          }
+          (out / "update-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          print(f"Generated update-manifest.json for tag={tag}")
+          PYEOF
+          ls -lh release_out/
+
+      - name: Build release notes
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.meta.outputs.version }}"
+          python3 - "$VERSION" <<'PYEOF'
+          import pathlib, re, sys
+          ver = sys.argv[1]
+          changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pat = re.compile(rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)", re.M | re.S)
+          m = pat.search(changelog)
+          section = m.group(1).strip() if m else f"- Release {ver}."
+          notes = f"""### Highlights
+
+          - Strata-style NVMe MoE cache and disk-backed PLE (runs Qwen4-35B-A3B, Gemma 4 26B-A4B QAT & UD-Q2_K_XL, Gemma 4 E4B at 64k q4_0 with 7.64 GiB free VRAM, and Inkling-2-Mini)
+          - Remote Pulse Web Dashboard on :8082, TV Screen Sleep, Headless Boot, configurable API/Web ports, and FW 14.42 ps5-exporter v0.3.2 telemetry
+          - 12-connection mbedTLS Hugging Face downloader with automatic fit badges, in-app per-context benchmark suite, and resumable dual-source in-app auto-updater
+          - Includes both ps5lm-strata-v{ver}.zip (folder install to /data/homebrew/PPSA99582) and PS5LM-Strata-v{ver}.exfat (one-drop USB /homebrew/ image for ShadowMountPlus)
+
+          ### Changes in v{ver}
+
+          {section}
+          """
+          # Dedent leading spaces from triple-quoted template
+          lines = [line[10:] if line.startswith(" " * 10) else line for line in notes.splitlines()]
+          pathlib.Path("release_notes.md").write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
+          PYEOF
+          cat release_notes.md
+
+      - name: Publish GitHub Release
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          gh release create "$TAG" release_out/* \
+            --target "${GITHUB_SHA}" \
+            --title "PS5LM Strata ${TAG}" \
+            --notes-file release_notes.md
