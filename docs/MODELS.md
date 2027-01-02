@@ -3,7 +3,7 @@
 The PS5 gives a native title **~11.59 GiB** free direct GDDR6 in TV mode (**~11.95 GiB** in Headless Boot) on **FW `14.42`**. PS5LM Strata's planner (`ps5/app/model_plan.cpp`) picks between two automatic paths:
 
 1. **Path 1 — Full GPU Residency (fastest, zero SSD streaming):** used whenever weights + KV cache + recurrent state + `0.75 GiB` reserve fit in free GDDR6.
-2. **Path 2 — Strata NVMe MoE Cache (`--disk-moe`):** used for oversized MoE models (`Qwen4-35B-A3B`, larger `Qwen3.6-35B-A3B` quants). Resident trunk + MTP stay in GDDR6 while cold routed experts stream via a **1-thread serialized `O_DIRECT` `pread` engine** (no `mmap`) into a pooled ClassLRU+CRF expert cache.
+2. **Path 2 — Strata NVMe MoE Cache (`--disk-moe`) & Disk-Backed PLE (`--lazy-mode on`):** used for oversized MoE models (`Qwen4-35B-A3B`, `Gemma 4 26B-A4B QAT`, `Inkling-2-Mini`, larger `Qwen3.6-35B-A3B` quants) and large per-layer embedding tables (`Gemma 4 E4B`). Resident trunk + MTP stay in GDDR6 while cold routed experts and PLE rows stream via a **1-thread serialized `O_DIRECT` `pread` engine** (no `mmap`) into a pooled ClassLRU+CRF expert cache (with Pass 4 `<= 3.5 GiB` RADV bank splitting and an adaptive `32 MiB` PLE row cache).
 
 ## Tested Live on PS5 (`CFI-1015A`, FW `14.42`) — Head-to-Head
 
@@ -27,6 +27,19 @@ Measured with identical deterministic streaming prompts (`short_code`: ~50–92 
 > - **PS5LM Plus `v0.8.4` FW `14.42` JSON float bug:** any request with a floating-point JSON number (e.g. `"temperature": 0.0`) aborts at `nlohmann::json.hpp:8314` (`strtod` assertion). Passing integer `"temperature": 0` bypasses it. Strata fixes `localeconv` cleanly.
 > - **Tip:** `Qwen3.6-35B-A3B-UD-IQ2_XXS` also fits `64k q4_0` completely in GDDR6 (`11.23 / 11.59 GiB`) if you bump **Settings > Model > Longest context** to `64k`. For `UD-IQ2_M` (`10.73 GiB`), Headless Boot fits 100% GPU (`11.93 / 11.95 GiB`).
 
+## Gemma 4 & Inkling 2 — Live In-App Benchmarks (`v0.10.11`–`v0.10.14`, FW `14.42`)
+
+Measured via the built-in **Model Benchmark** (`quick` scope, prompt `n=355–361`, `128` generated tokens, `temperature: 0`, `seed: 42`, live `ps5-exporter v0.3.2` telemetry, saved to `/data/ps5-drive/benchmarks.txt`):
+
+| Model | Plan | Prefill (`pp`) | Decode (`tg`) | TTFT | Avg Power / J/tok / SoC | Free VRAM / Notes |
+|---|---|---:|---:|---:|---|---|
+| **`gemma-4-E4B_q4_0-it`** (`4.80 GiB`) | `64k q4_0` (GPU + disk PLE) | **621.8 tok/s** | **61.56 tok/s** | **0.58s** | `156 W`, `2.53 J/tok`, `47 °C` | **`7.64 GiB` free**; `2.15 GiB` PLE kept on NVMe (`0.41 GiB` peak CPU heap) |
+| **`gemma-4-26B-A4B-it-UD-Q2_K_XL`** (`9.82 GiB`) | `32k q8_0` (Full GPU) | 227.8 tok/s | **67.32 tok/s** | 1.59s | `181 W`, `2.69 J/tok`, `48 °C` | `0.22 GiB` free (also fits `64k q4_0`); first cold load takes ~2.5 min for Vulkan shader compile |
+| **`gemma-4-26B-A4B-it-qat-UD-Q4_K_XL`** (`13.27 GiB`) | `32k q8_0`, `8.19 GiB` cache (`68.5%`) | 40.9 tok/s | 20.76 tok/s | 8.83s | **`86 W`**, `4.16 J/tok`, `46 °C` | `0.67 GiB` free; `94.3%` expert hit rate; requires Pass 4 `<= 3.5 GiB` RADV bank splitting |
+| **`Inkling-2-Mini-UD-IQ3_XXS`** (`10.86 GiB`) | `32k q8_0`, `7.39 GiB` cache (`77.1%`) | 32.0 tok/s | 15.84 tok/s | 11.10s | `119 W`, `7.54 J/tok`, `47 °C` | `1.36 GiB` free; `97.1%` expert hit rate; `inkling2_loop` physical-layer deduplication |
+
+> **Note:** On **Gemma 4 E4B**, `per_layer_token_embd.weight` is `2.153 GiB`, which exceeds the PS5's `2.14 GiB` CPU heap. **`v0.10.14`** routes Gemma 4 PLE lookups through `llama_disk_store` with an adaptive `32 MiB` cache (`2,048` slots × `8,820` B = `17.2 MiB`), dropping peak CPU heap to `0.41 GiB` and leaving `7.64 GiB` free at `64k q4_0`.
+
 ## Qwen4-35B-A3B Notes (Multi-Shard Engram)
 
 - Download **both shards** (`-00001-of-00002.gguf` trunk and `-00002-of-00002.gguf` Engram) into the same folder (`/data/PS5LM/models/`).
@@ -38,7 +51,7 @@ Measured with identical deterministic streaming prompts (`short_code`: ~50–92 
 | Model | Quant | Size | Notes |
 |---|---|---:|---|
 | **Qwen 3.8 27B** | `UD-Q2_K_XL` / `UD-IQ2_XXS` | `9.15` / `6.77 GiB` | `~20.3–20.7 tok/s` (`32k q4_0` / `64k q8_0`) |
-| **Gemma 4 E4B QAT** | `Q4_0` | `4.28 GiB` | `~61 tok/s`, supports `mmproj` vision |
+| **Gemma 4 E4B QAT** | `Q4_0` | `4.80 GiB` | `61.56 tok/s` decode / `621.8 tok/s` prefill at `64k q4_0` (disk PLE, `7.64 GiB` free), supports `mmproj` vision |
 | **Llama 3.2 3B Instruct** | `Q4_K_M` | `1.9 GiB` | `~124 tok/s` |
 | **Qwen 3.5 9B / Ornith 1.5 9B** | `Q4_K_M` | `5.3 GiB` | fast long-context hybrid options |
 | **Granite 4.2 3B / 8B** | `Q4_K_M` | `2.09` / `4.98 GiB` | small smoke-test models |

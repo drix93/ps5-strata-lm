@@ -12,6 +12,9 @@ Press **Touchpad** on the DualSense (or click `API :8081 / Web :8082` in the `:8
 
 ## Which Model for Agents
 
+- **`gemma-4-E4B_q4_0-it` (GPU + disk PLE, `64k q4_0`):** **621.8 tok/s prompt** and **61.56 tok/s decode** (`0.58s` TTFT, `2.53 J/tok`, `7.64 GiB` free VRAM) — fastest TTFT and huge context headroom (`64k`–`128k`).
+- **`gemma-4-26B-A4B-it-UD-Q2_K_XL` (100% GPU, `32k q8_0`):** **227.8 tok/s prompt** and **67.32 tok/s decode** (`1.59s` TTFT, `2.69 J/tok`) — bigger 26B MoE brain at near-E4B speed.
+- **`gemma-4-26B-A4B-it-qat-UD-Q4_K_XL` (Strata NVMe, `32k q8_0`):** **40.9 tok/s prompt** and **20.76 tok/s decode** (`94.3%` expert hit rate, **`86 W`** avg) — 4-bit QAT quality at lowest console power.
 - **`Qwen3.6-35B-A3B UD-IQ2_XXS` (100% GPU, `32k q8_0`):** **183–243 tok/s prompt** and **75.8–77.7 tok/s decode** (`2.27–2.48 J/tok`) — ideal for snappy interactive coding and agentic tool loops.
 - **`Qwen3.8-27B UD-Q2_K_XL` (100% GPU, `32k q8_0`):** **72–120 tok/s prompt** and **20.3–20.7 tok/s decode** (`9.71–10.3 J/tok`) — strong dense 27B quality.
 - **`Qwen4-35B-A3B UD-IQ2_XS` (Strata NVMe + MTP, `32k q8_0`):** **12.9–24.3 tok/s prompt** and **14.5–20.7 tok/s decode** (`96.1%` expert hit rate, `4.55–5.20 J/tok`) — stronger Qwen 4 reasoning when you can tolerate slower prefill.

@@ -1,6 +1,6 @@
 # PS5LM Strata Roadmap
 
-## PS5LM Strata Milestones (`PPSA99582`, `v0.9.0`–`v0.10.8`)
+## PS5LM Strata Milestones (`PPSA99582`, `v0.9.0`–`v0.10.14`)
 
 - [x] **Strata-style NVMe MoE cache & `pread` Engram** (`patches/0006`, `v0.10.0`+): 1-thread serialized `O_DIRECT` `pread` engine, zero-`mmap` Engram, `STRP v1` warm-start profiles, and MTP speculative decoding — runs `Qwen4-35B-A3B-UD-IQ2_XS` at `14.5–20.7 tok/s` (`96.1%` hit rate)
 - [x] **Head-to-head benchmarks on FW `14.42`** (`CFI-1015A`): beats PS5LM Plus `v0.8.4` across `Qwen3.6-35B-A3B` (`76.7–77.7 tok/s`), `Qwen3.8-27B-UD-Q2_K_XL` (`20.4–20.7 tok/s`), and `Qwen4-35B-A3B` (unsupported on Plus)
@@ -9,6 +9,11 @@
 - [x] **Dual-Source In-App Auto-Updater** (`v0.10.4`–`v0.10.6`): GitHub Releases + `/data/ps5-drive`, fSELF + SHA-256 verified, atomic in-place update with no reboot, click-to-reveal IP overlay
 - [x] **FW `14.42` telemetry** (`v0.10.7`): CI builds `Marice/ps5-exporter v0.3.2` against `ps5-payload-dev/sdk` `ca939c8d` for live 8-rail watts, 17 temps, fan %, and real storage space
 - [x] **Path-1 MTP memory reserve fix** (`v0.10.8`): `Qwen3.8-27B-UD-Q2_K_XL` auto-loads cleanly at `32k q8_0` from the Model Library without OOMing
+- [x] **Configurable ports, 12-connection mbedTLS downloader & Get models Fit badges** (`v0.10.9`): customizable API/Web ports, recursive Hugging Face repo discovery with split-shard grouping, automatic `FITS GPU` / `STRATA NVME` / `WON'T FIT` badges, and `fast_http_test`
+- [x] **In-app per-context benchmark suite & concurrent WebDashboard** (`v0.10.10`): deterministic TV/Web benchmark sweeps with `/data/ps5-drive/benchmarks.txt` export, TV port draft confirmation fix, and bounded multi-client `:8082` HTTP handling
+- [x] **`inkling2_loop` / `UD-*` Strata MoE & resumable auto-updater** (`v0.10.11`): physical-layer expert dedup for looped models, mandatory ubatch slot floors for small quant groups, and 4 MiB Range resumable update downloads during concurrent model downloads
+- [x] **Gemma 4 26B-A4B planner, RADV bank splitting & cropped prefill fix** (`v0.10.12`–`v0.10.13`): exact SWA / shared-KV memory math, Pass 4 `<= 3.5 GiB` bank splitting under RADV's 4 GiB limit, and 0-row cropped final-layer cached-bank binding (`20.76 tok/s` QAT Q4, `67.32 tok/s` Q2)
+- [x] **Gemma 4 disk-backed PLE support** (`v0.10.14`): adaptive `32 MiB` `llama_disk_store` row cache in `gemma4.cpp` keeping `gemma-4-E4B_q4_0-it`'s `2.15 GiB` PLE on NVMe (`621.8 pp / 61.56 tg` at `64k q4_0`, `0.41 GiB` peak CPU heap, `7.64 GiB` free VRAM)
 
 ### Next Ideas
 - [ ] Optional **MTP toggle** in Settings for power users running Headless Boot where `Qwen3.8-27B-UD-Q2_K_XL` may fit closer to the ceiling
