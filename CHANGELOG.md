@@ -5,6 +5,31 @@ Versions follow [semver](https://semver.org). The app's version is set in
 `v<version>` and ships `ps5lm-strata-v<version>.zip` (see `scripts/release-app.sh`).
 v0.1.x are the original PS5LM payload releases by Mert Cobanov.
 
+## [0.10.11]
+
+### Added
+- **Inkling 2 model preset & planning (`model_plan.{hpp,cpp}`, `model_plan_test.cpp`)**: added
+  the `Inkling 2` preset, exact `NVFP4`/`Q1_0`/`Q2_0`/`F8_E4M3` GGML tensor layouts, and
+  GGUF parsing for `loop.count`/`loop.start`/`loop.end`, `attention.sliding_window` +
+  `sliding_window_pattern`, and `shortconv.l_cache` so looped hybrid-SWA models report accurate
+  logical layer counts, KV memory, and compute reserves.
+
+### Fixed
+- **Inkling-2-Mini (`inkling2_loop`) & Unsloth Dynamic (`UD-*`) mixed-quant Strata crash
+  (`patches/0006-ps5-strata-disk-moe-and-ple.patch`)**: fixed `llama_moe_cache` so shared
+  physical expert tensors across looped passes are deduplicated and accounted once, alias
+  passes get their own host `slot_map` tensors backed by the physical layer's cache group,
+  and every `DISK` quant group reserves a mandatory ubatch slot floor (with greedy leftover
+  allocation) so small 1-layer groups like `blk.0` never fall back to raw `DISK` tensors.
+  Also added an `n_experts` sanity check before STRP pre-warming and stopped `model_plan.cpp`
+  from passing Qwen4's legacy `expert-profile-learned.bin` to non-`qwen4exp` models.
+- **Auto-updater failing mid-download during concurrent model downloads (`updater.cpp`,
+  `updater_test.cpp`, `.github/workflows/build-ps5.yml`)**: switched remote update metadata and
+  binary asset downloads from unresumable single-shot `libSceHttp2` calls to `FastHttpClient`
+  (mbedTLS) with 4 MiB `Range` segments, automatic resume from exact written offset across up
+  to 10 consecutive retries (counter resets on progress), CDN URL re-resolution on expiry/drops,
+  and `libSceHttp2` fallback when zero bytes have arrived.
+
 ## [0.10.10]
 
 ### Added

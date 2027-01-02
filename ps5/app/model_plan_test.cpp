@@ -411,6 +411,67 @@ void run_synthetic_tests(double budget) {
         assert(p2.fits && p2.strata_moe);
         assert(has_arg_pair(p2.args, "--port", "8085"));
     }
+
+    // 11. Inkling-2-Mini-UD-IQ3_XXS (inkling2_loop, 24 phys -> 48 logical layers, SWA + NVFP4/IQ2/IQ3/IQ4_NL).
+    {
+        std::string h;
+        push_u32(h, 0x46554747u);  // "GGUF"
+        push_u32(h, 3);
+        const uint64_t n_tensors = 3 + 24 * 2;
+        push_u64(h, n_tensors);
+        push_u64(h, 17);
+        push_kv_str(h, "general.architecture", "inkling2_loop");
+        push_kv_str(h, "general.name", "Inkling-2-Mini");
+        push_kv_u32(h, "inkling2_loop.block_count", 24);
+        push_kv_u32(h, "inkling2_loop.context_length", 1048576);
+        push_kv_u32(h, "inkling2_loop.embedding_length", 2304);
+        push_kv_u32_arr(h, "inkling2_loop.attention.head_count", std::vector<uint32_t>(24, 24));
+        push_kv_u32_arr(h, "inkling2_loop.attention.head_count_kv", std::vector<uint32_t>(24, 8));
+        push_kv_u32(h, "inkling2_loop.attention.key_length", 128);
+        push_kv_u32(h, "inkling2_loop.attention.value_length", 128);
+        push_kv_u32(h, "inkling2_loop.expert_count", 128);
+        push_kv_u32(h, "inkling2_loop.expert_used_count", 8);
+        push_kv_u32(h, "inkling2_loop.loop.count", 3);
+        push_kv_u32(h, "inkling2_loop.loop.start", 6);
+        push_kv_u32(h, "inkling2_loop.loop.end", 18);
+        push_kv_u32(h, "inkling2_loop.attention.sliding_window", 1024);
+        push_kv_u32_arr(h, "inkling2_loop.attention.sliding_window_pattern",
+                        { 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0 });
+        push_kv_u32(h, "inkling2_loop.shortconv.l_cache", 4);
+
+        push_tensor_desc(h, "output.weight", { 2304, 201024 }, 13);           // Q5_K (~0.30 GiB)
+        push_tensor_desc(h, "token_embd.weight", { 2304, 201024 }, 12);       // Q4_K (~0.24 GiB)
+        push_tensor_desc(h, "blk.0.attn_q.weight", { 2304, 156000 }, 1);      // F16 (~0.67 GiB attention/conv/loop)
+        for (uint32_t il = 0; il < 24; ++il) {
+            const uint32_t gu_ty = (il == 0) ? 16 : (il == 4) ? 17 : (il < 9 || il == 12 || il == 18) ? 22 : 18;
+            const uint32_t dn_ty = (il >= 20) ? 20 : 40;  // NVFP4 (type 40) on 0..19, IQ4_NL (20) on 20..23
+            push_tensor_desc(h, "blk." + std::to_string(il) + ".ffn_gate_up_exps.weight", { 2304, 2304, 128 }, gu_ty);
+            push_tensor_desc(h, "blk." + std::to_string(il) + ".ffn_down_exps.weight", { 1152, 2304, 128 }, dn_ty);
+        }
+
+        const ps5lm::ModelInfo m = ps5lm::read_model_header("Inkling-2-Mini-UD-IQ3_XXS.gguf", h, 11663310784ULL);
+        assert(m.ok && m.parsed_tensors);
+        assert(m.arch == "inkling2_loop");
+        assert(m.n_layer == 24 && m.n_logical_layers() == 48);
+        assert(m.n_swa_layers == 40 && m.n_kv_layers() == 8);
+        assert(m.state_bytes > 0);
+        const ps5lm::Preset * pre = ps5lm::find_preset(m);
+        assert(pre && std::string(pre->label) == "Inkling 2");
+
+        const ps5lm::Plan p = ps5lm::plan_model(m, 11.59, 32768);
+        assert(p.fits && p.strata_moe);
+        assert(p.ctx == 32768 && p.kv_type == "q8_0");
+        assert(p.kv_gib < 0.70);
+        assert(p.moe_cache_gib >= 6.8 && p.moe_cache_gib <= 7.7);
+        assert(p.reserve_gib >= 2.25);
+        assert(has_arg(p.args, "--disk-moe"));
+
+        const auto tiers = ps5lm::plan_model_contexts(m, 11.59);
+        auto has_tier = [&](uint32_t c) {
+            return std::any_of(tiers.begin(), tiers.end(), [&](const ps5lm::Plan & tp) { return tp.ctx == c; });
+        };
+        assert(has_tier(4096) && has_tier(8192) && has_tier(16384) && has_tier(32768) && has_tier(65536));
+    }
 }
 
 }  // namespace

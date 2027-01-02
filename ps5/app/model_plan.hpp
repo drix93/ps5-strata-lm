@@ -32,6 +32,11 @@ struct ModelInfo {
     uint32_t    indexer_key_length = 0;   // QSA/DSA indexer key dim (0 if absent)
     uint32_t    indexer_kpool      = 0;   // nonzero when indexer pools keys (stores raw | pooled = 2x)
     uint32_t    full_attn_every    = 1;   // 1: every layer is attention
+    uint32_t    n_swa_layers       = 0;   // sliding-window attention layers (allocate swa_window KV, not full ctx)
+    uint32_t    swa_window         = 0;   // attention.sliding_window (0 if none)
+    uint32_t    loop_count         = 1;   // loop.count (>1 for looped architectures like inkling2_loop)
+    uint32_t    loop_start         = 0;
+    uint32_t    loop_end           = 0;
     uint32_t    n_ctx_train        = 0;
     uint32_t    n_expert           = 0;   // 0: dense
     uint64_t    state_bytes        = 0;   // recurrent state, all layers (f32)
@@ -45,7 +50,16 @@ struct ModelInfo {
     bool        ok                 = false;
     std::string error;
 
-    uint32_t n_kv_layers() const { return full_attn_every > 1 ? n_layer / full_attn_every : n_layer; }
+    uint32_t n_logical_layers() const {
+        return n_layer + (loop_count > 1 && loop_end > loop_start ? (loop_count - 1) * (loop_end - loop_start) : 0);
+    }
+    uint32_t n_kv_layers() const {
+        if (n_swa_layers > 0) {
+            const uint32_t total = n_logical_layers();
+            return total > n_swa_layers ? total - n_swa_layers : 0;
+        }
+        return full_attn_every > 1 ? n_layer / full_attn_every : n_layer;
+    }
 };
 
 // Reads the metadata of a GGUF file (not its tensors).

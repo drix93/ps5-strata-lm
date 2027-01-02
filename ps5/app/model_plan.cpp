@@ -130,7 +130,10 @@ bool ggml_type_layout(uint32_t t, uint64_t & bs, uint64_t & bb) {
         case 34: bs = 32;  bb = 10;  return true;  // TQ1_0
         case 35: bs = 256; bb = 66;  return true;  // TQ2_0
         case 39: bs = 32;  bb = 17;  return true;  // MXFP4
-        case 40: bs = 32;  bb = 18;  return true;  // NVFP4 (fallback)
+        case 40: bs = 64;  bb = 36;  return true;  // NVFP4
+        case 41: bs = 128; bb = 18;  return true;  // Q1_0
+        case 42: bs = 32;  bb = 10;  return true;  // Q2_0
+        case 43: bs = 1;   bb = 1;   return true;  // F8_E4M3
         default: return false;
     }
 }
@@ -254,6 +257,7 @@ ModelInfo parse_model_info(Reader r, const std::string & path, uint64_t file_byt
     const uint64_t n_kv      = r.get<uint64_t>();
 
     std::map<std::string, uint64_t> ints;  // every scalar, and the largest element of numeric arrays
+    std::map<std::string, std::vector<uint64_t>> arrs;
     std::map<std::string, std::string> strs;
     for (uint64_t i = 0; i < n_kv && !r.bad; i++) {
         const std::string key = r.str();
@@ -267,12 +271,17 @@ ModelInfo parse_model_info(Reader r, const std::string & path, uint64_t file_byt
                 for (uint64_t j = 0; j < n && !r.bad; j++) {
                     r.skip(r.get<uint64_t>());
                 }
-            } else if (n <= 4096) {  // per-layer values, such as head_count_kv
+            } else if (n <= 4096) {  // per-layer values, such as head_count_kv and sliding_window_pattern
                 uint64_t mx = 0;
+                std::vector<uint64_t> vals;
+                vals.reserve(static_cast<size_t>(n));
                 for (uint64_t j = 0; j < n; j++) {
-                    mx = std::max(mx, read_int(r, et));
+                    const uint64_t v = read_int(r, et);
+                    vals.push_back(v);
+                    mx = std::max(mx, v);
                 }
                 ints[key] = mx;
+                arrs[key] = std::move(vals);
             } else {
                 r.skip(n * scalar_size(et));  // vocabularies and the like
             }
@@ -316,6 +325,32 @@ ModelInfo parse_model_info(Reader r, const std::string & path, uint64_t file_byt
     m.indexer_key_length = (uint32_t) num("attention.indexer.key_length");
     m.indexer_kpool      = (uint32_t) num("attention.compress_ratios");
     m.full_attn_every = (uint32_t) std::max<uint64_t>(1, num("full_attention_interval", 1));
+    m.loop_count      = (uint32_t) std::max<uint64_t>(1, num("loop.count", 1));
+    m.loop_start      = (uint32_t) num("loop.start", 0);
+    m.loop_end        = (uint32_t) num("loop.end", 0);
+    m.swa_window      = (uint32_t) num("attention.sliding_window", 0);
+    if (m.swa_window > 0) {
+        auto it_pat = arrs.find(a + "attention.sliding_window_pattern");
+        if (it_pat != arrs.end() && it_pat->second.size() >= m.n_layer) {
+            const auto & pat = it_pat->second;
+            uint32_t n_swa = 0;
+            for (uint32_t il = 0; il < m.n_layer; ++il) {
+                if (pat[il] != 0) {
+                    ++n_swa;
+                }
+            }
+            if (m.loop_count > 1 && m.loop_end > m.loop_start && m.loop_end <= m.n_layer) {
+                uint32_t core_swa = 0;
+                for (uint32_t il = m.loop_start; il < m.loop_end; ++il) {
+                    if (pat[il] != 0) {
+                        ++core_swa;
+                    }
+                }
+                n_swa += (m.loop_count - 1) * core_swa;
+            }
+            m.n_swa_layers = n_swa;
+        }
+    }
     m.n_ctx_train     = (uint32_t) num("context_length");
     m.n_expert        = (uint32_t) num("expert_count");
 
@@ -391,6 +426,10 @@ ModelInfo parse_model_info(Reader r, const std::string & path, uint64_t file_byt
         const uint64_t groups = num("ssm.group_count", 1), conv = num("ssm.conv_kernel", 4);
         const uint64_t n_rec  = m.n_layer - m.n_kv_layers();
         m.state_bytes = n_rec * (inner * state + (conv - 1) * (inner + 2 * groups * state)) * 4;
+    } else if (const uint64_t l_cache = num("shortconv.l_cache"); l_cache > 1) {
+        // Short-convolution state (e.g. inkling2_loop): K, V, attention output, and FFN output.
+        const uint64_t n_channels = 2 * (uint64_t) m.n_head_kv * m.key_length + 2 * n_embd;
+        m.state_bytes = (uint64_t) m.n_logical_layers() * n_channels * (l_cache - 1) * 4;
     }
     m.ok = m.n_layer > 0;
     if (!m.ok) {
@@ -416,11 +455,11 @@ ModelInfo read_model_info(const std::string & path) {
         const std::string stem = model_stem(m.file_name);
         const std::string ps5_prof = "/data/PS5LM/profiles/" + stem + ".strp";
         m.expert_profile_save = ps5_prof;
-        const std::string candidates[] = {
-            ps5_prof,
-            dir + "/expert-profile-learned.bin",
-            dir + "/" + stem + ".strp",
-        };
+        std::vector<std::string> candidates = { ps5_prof };
+        if (m.arch == "qwen4exp") {
+            candidates.push_back(dir + "/expert-profile-learned.bin");
+        }
+        candidates.push_back(dir + "/" + stem + ".strp");
         for (const auto & c : candidates) {
             if (file_exists(c)) {
                 m.expert_profile_load = c;
@@ -445,6 +484,22 @@ double kv_bytes_per_token(const ModelInfo & m, const std::string & type) {
     return (double) m.n_kv_layers() * (attn_dim + idx_dim) * per_elem;
 }
 
+namespace {
+
+double kv_gib_for_ctx(const ModelInfo & m, const std::string & type, uint32_t ctx, double kv_layer_scale) {
+    const double full_bytes = kv_bytes_per_token(m, type) * kv_layer_scale * ctx;
+    double swa_bytes = 0.0;
+    if (m.n_swa_layers > 0 && m.swa_window > 0) {
+        const double per_elem = type == "f16" ? 2.0 : type == "q8_0" ? 34.0 / 32 : 18.0 / 32;
+        const double attn_dim = (double) m.n_head_kv * (m.key_length + m.value_length);
+        const double swa_tok  = (double) std::min<uint32_t>(ctx, m.swa_window + 256);
+        swa_bytes = (double) m.n_swa_layers * attn_dim * per_elem * swa_tok;
+    }
+    return (full_bytes + swa_bytes) / kGiB;
+}
+
+}  // namespace
+
 // Sampling as each model's authors recommend it. Settings the planner works
 // out (context, cache type) are not here.
 const std::vector<Preset> & presets() {
@@ -454,6 +509,8 @@ const std::vector<Preset> & presets() {
           { "--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.05" } },
         { "qwen4", "Qwen 4", "35B-A3B MoE + NVMe Engram + Strata expert cache with MTP",
           { "--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0", "--repeat-penalty", "1.0" } },
+        { "inkling", "Inkling 2", "Looped MoE + shortconv; Strata NVMe expert cache",
+          { "--temp", "0.7", "--top-p", "0.95", "--top-k", "40" } },
         { "qwen3.8", "Qwen 3.8", "27B hybrid Gated DeltaNet; UD-Q2_K_XL holds 64k context on the GPU",
           { "--temp", "0.6", "--top-p", "0.95", "--top-k", "20", "--min-p", "0" } },
         { "qwen3.6", "Qwen 3.6", "MoE 35B-A3B or dense 27B; the MoE decodes fastest",
@@ -511,12 +568,13 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
         }
     }
 
+    const bool is_looped = (m.loop_count > 1) || (m.arch == "inkling2_loop");
     p.weights_gib = (full_bytes + m.mmproj_bytes) / kGiB;
     p.state_gib   = m.state_bytes / kGiB;
     // Compute buffers and the CPU side (the title heap shares the pool), plus
     // one prompt checkpoint of the recurrent state. Calibrated on the console:
     // Qwen3.8-27B UD-Q2_K_XL at 64k with a q4_0 cache ran with 11.38 GiB free.
-    p.reserve_gib = 0.75 + p.state_gib + (m.has_ple ? 0.05 : 0.0) + (m.mmproj.empty() ? 0.0 : 0.25);
+    p.reserve_gib = 0.75 + p.state_gib + (is_looped ? 0.50 : 0.0) + (m.has_ple ? 0.05 : 0.0) + (m.mmproj.empty() ? 0.0 : 0.25);
 
     // Built-in MTP adds one attention draft layer sharing the same KV type.
     const double kv_layer_scale = (m.has_mtp && m.n_kv_layers() > 0)
@@ -542,13 +600,13 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
             if (!kv_force && std::strcmp(t, "f16") == 0 && ctx > 8192) {
                 continue;
             }
-            const double base_kv    = kv_bytes_per_token(m, t) * ctx / kGiB;
+            const double base_kv    = kv_gib_for_ctx(m, t, ctx, 1.0);
             const double base_total = p.weights_gib + base_kv + p.state_gib + p.reserve_gib;
             if (base_total <= budget_gib) {
                 p.fits    = true;
                 p.ctx     = ctx;
                 p.kv_type = t;
-                const double mtp_kv    = base_kv * kv_layer_scale;
+                const double mtp_kv    = kv_gib_for_ctx(m, t, ctx, kv_layer_scale);
                 const double mtp_total = p.weights_gib + mtp_kv + p.state_gib + p.reserve_gib + kPath1MtpReserveGib;
                 if (m.has_mtp && mtp_total <= budget_gib) {
                     p.use_mtp      = true;
@@ -574,6 +632,7 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
     if (!p.fits && m.n_expert >= 8 && m.trunk_expert_bytes > 0) {
         const double base_weights_gib = (m.resident_bytes + m.mmproj_bytes) / kGiB;
         const double strata_reserve   = 1.65 + p.state_gib
+            + (is_looped ? 0.65 : 0.0)
             + (m.has_mtp ? 0.25 : 0.0)
             + (m.has_ple ? 0.05 : 0.0)
             + (m.mmproj.empty() ? 0.0 : 0.25);
@@ -592,7 +651,7 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
                 if (!kv_force && std::strcmp(t, "f16") == 0) {
                     continue;
                 }
-                const double kv = kv_bytes_per_token(m, t) * kv_layer_scale * ctx / kGiB;
+                const double kv = kv_gib_for_ctx(m, t, ctx, kv_layer_scale);
                 // Keep long-context KV from starving the GPU expert cache on non-hybrid MoEs.
                 if (!kv_force && ctx > 16384 && kv > 1.0) {
                     continue;

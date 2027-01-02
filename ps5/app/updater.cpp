@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "updater.hpp"
 
+#include "fast_http.hpp"
 #ifndef PS5LM_HOST_TEST
 #include "fetch.hpp"
 #endif
@@ -17,6 +18,7 @@ extern "C" {
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -178,11 +180,72 @@ std::string version_string(const SemVer & v) {
     return buf;
 }
 
+std::string join_redirect(const std::string & base, const std::string & location) {
+    if (location.rfind("http://", 0) == 0 || location.rfind("https://", 0) == 0) {
+        return location;
+    }
+    const FastUrl u = parse_fast_url(base);
+    if (!u.valid) {
+        return location;
+    }
+    const bool def_port = (u.scheme == "https" && u.port == 443) || (u.scheme == "http" && u.port == 80);
+    const std::string origin = u.scheme + "://" + u.host + (def_port ? std::string() : (":" + std::to_string(u.port)));
+    if (!location.empty() && location[0] == '/') {
+        return origin + location;
+    }
+    const size_t slash = u.path.rfind('/');
+    const std::string dir = (slash == std::string::npos) ? "/" : u.path.substr(0, slash + 1);
+    return origin + dir + location;
+}
+
+void retry_sleep(int attempt) {
+#ifdef PS5LM_HOST_TEST
+    (void) attempt;
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+#else
+    std::this_thread::sleep_for(std::chrono::seconds(std::min(5, std::max(1, attempt))));
+#endif
+}
+
 bool default_fetch(const UpdaterConfig & cfg, const std::string & url,
                    const std::function<bool(const char *, size_t)> & sink,
                    int64_t * content_length, std::string & err) {
     if (cfg.fetch_fn) {
         return cfg.fetch_fn(url, sink, content_length, err);
+    }
+    FastHttpClient cli;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        std::string cur = url;
+        FastResponse r;
+        for (int hop = 0; hop < 8; ++hop) {
+            r = cli.request(cur, "", sink, 25);
+            if (r.status >= 300 && r.status < 400 && !r.location.empty()) {
+                cur = join_redirect(cur, r.location);
+                continue;
+            }
+            break;
+        }
+        if (content_length) {
+            *content_length = r.total_length >= 0 ? r.total_length : r.content_length;
+        }
+        if (r.status >= 200 && r.status < 300 && r.error.empty()) {
+            return true;
+        }
+        if (!r.error.empty()) {
+            err = r.error;
+        } else {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "HTTP %d", r.status);
+            err = buf;
+        }
+        if (r.bytes > 0) {
+            // Cannot safely rewind an arbitrary streaming sink once bytes were emitted.
+            break;
+        }
+        if (attempt + 1 < 3) {
+            cli.close();
+            retry_sleep(attempt + 1);
+        }
     }
 #ifndef PS5LM_HOST_TEST
     const FetchResult r = https_get(url, "", sink);
@@ -199,30 +262,254 @@ bool default_fetch(const UpdaterConfig & cfg, const std::string & url,
         std::snprintf(buf, sizeof(buf), "HTTP %d", r.status);
         err = buf;
     }
-    return false;
-#else
-    (void) url;
-    (void) sink;
-    if (content_length) {
-        *content_length = -1;
-    }
-    err = "network fetch unavailable in host test without fetch_fn";
-    return false;
 #endif
+    return false;
 }
 
 bool fetch_to_string(const UpdaterConfig & cfg, const std::string & url, std::string & out, std::string & err) {
-    out.clear();
-    return default_fetch(
-        cfg, url,
-        [&](const char * data, size_t n) {
-            if (out.size() + n > kMaxMetaBytes) {
-                return false;
+    if (cfg.fetch_fn) {
+        out.clear();
+        return cfg.fetch_fn(
+            url,
+            [&](const char * data, size_t n) {
+                if (out.size() + n > kMaxMetaBytes) {
+                    return false;
+                }
+                out.append(data, n);
+                return true;
+            },
+            nullptr, err);
+    }
+    FastHttpClient cli;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        std::string cur = url;
+        FastResponse r;
+        for (int hop = 0; hop < 8; ++hop) {
+            out.clear();
+            r = cli.request(
+                cur, "",
+                [&](const char * data, size_t n) {
+                    if (out.size() + n > kMaxMetaBytes) {
+                        return false;
+                    }
+                    out.append(data, n);
+                    return true;
+                },
+                25);
+            if (r.status >= 300 && r.status < 400 && !r.location.empty()) {
+                cur = join_redirect(cur, r.location);
+                continue;
             }
-            out.append(data, n);
+            break;
+        }
+        if (r.status >= 200 && r.status < 300 && r.error.empty()) {
             return true;
-        },
-        nullptr, err);
+        }
+        if (!r.error.empty()) {
+            err = r.error;
+        } else {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "HTTP %d", r.status);
+            err = buf;
+        }
+        if (attempt + 1 < 3) {
+            cli.close();
+            retry_sleep(attempt + 1);
+        }
+    }
+#ifndef PS5LM_HOST_TEST
+    out.clear();
+    const FetchResult r = https_get(url, "", [&](const char * data, size_t n) {
+        if (out.size() + n > kMaxMetaBytes) {
+            return false;
+        }
+        out.append(data, n);
+        return true;
+    });
+    if (r.status >= 200 && r.status < 300 && r.error.empty()) {
+        return true;
+    }
+    if (!r.error.empty()) {
+        err = r.error;
+    } else {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "HTTP %d", r.status);
+        err = buf;
+    }
+#endif
+    return false;
+}
+
+bool download_file_resumable(const std::string & src_url, uint64_t expected_size,
+                             const std::string & rel_path,
+                             const std::function<bool(const char *, size_t)> & sink,
+                             const std::function<void(const std::string &)> & on_status,
+                             std::string & err) {
+    constexpr uint64_t kSegmentBytes = 4u * 1024u * 1024u;
+    constexpr int      kMaxRetries   = 10;
+
+    FastHttpClient cli;
+    std::string    cdn_url;
+    int64_t        resolved_len = -1;
+    for (int i = 0; i < 3 && cdn_url.empty(); ++i) {
+        cdn_url = cli.resolve_url(src_url, &resolved_len, &err, 25);
+        if (cdn_url.empty() && i + 1 < 3) {
+            cli.close();
+            retry_sleep(i + 1);
+        }
+    }
+    if (cdn_url.empty()) {
+        cdn_url = src_url;
+    }
+
+    uint64_t target_size = (expected_size > 0)
+        ? expected_size
+        : (resolved_len > 0 ? static_cast<uint64_t>(resolved_len) : 0);
+
+    uint64_t    written = 0;
+    int         consecutive_errors = 0;
+    std::string seg;
+    seg.reserve(std::min<size_t>(static_cast<size_t>(kSegmentBytes), 4u * 1024u * 1024u));
+
+    for (;;) {
+        if (target_size > 0 && written >= target_size) {
+            return true;
+        }
+        char range_hdr[80];
+        if (target_size > 0) {
+            const uint64_t end = std::min<uint64_t>(target_size - 1, written + kSegmentBytes - 1);
+            std::snprintf(range_hdr, sizeof(range_hdr), "bytes=%llu-%llu",
+                          static_cast<unsigned long long>(written),
+                          static_cast<unsigned long long>(end));
+        } else {
+            std::snprintf(range_hdr, sizeof(range_hdr), "bytes=%llu-%llu",
+                          static_cast<unsigned long long>(written),
+                          static_cast<unsigned long long>(written + kSegmentBytes - 1));
+        }
+
+        seg.clear();
+        const FastResponse r = cli.request(
+            cdn_url, range_hdr,
+            [&](const char * data, size_t n) {
+                seg.append(data, n);
+                return true;
+            },
+            30);
+
+        if (r.status >= 300 && r.status < 400 && !r.location.empty()) {
+            cdn_url = join_redirect(cdn_url, r.location);
+            continue;
+        }
+
+        if (r.total_length > 0 && target_size == 0) {
+            target_size = static_cast<uint64_t>(r.total_length);
+        }
+
+        if (r.status == 206) {
+            if (!seg.empty()) {
+                if (!sink(seg.data(), seg.size())) {
+                    err = "write error";
+                    return false;
+                }
+                written += seg.size();
+                consecutive_errors = 0;
+                if (target_size > 0 && written >= target_size) {
+                    return true;
+                }
+                continue;
+            }
+            err = r.error.empty() ? "empty 206 response" : r.error;
+        } else if (r.status == 200) {
+            if (written == 0) {
+                if (!seg.empty()) {
+                    if (!sink(seg.data(), seg.size())) {
+                        err = "write error";
+                        return false;
+                    }
+                    written += seg.size();
+                    consecutive_errors = 0;
+                }
+                if (r.error.empty() &&
+                    (r.content_length < 0 || written >= static_cast<uint64_t>(r.content_length)) &&
+                    (target_size == 0 || written >= target_size)) {
+                    return true;
+                }
+            } else if (seg.size() > written) {
+                const size_t tail = seg.size() - static_cast<size_t>(written);
+                if (!sink(seg.data() + written, tail)) {
+                    err = "write error";
+                    return false;
+                }
+                written += tail;
+                consecutive_errors = 0;
+                if (r.error.empty() &&
+                    (r.content_length < 0 || written >= static_cast<uint64_t>(r.content_length)) &&
+                    (target_size == 0 || written >= target_size)) {
+                    return true;
+                }
+            }
+            if (!r.error.empty()) {
+                err = r.error;
+            } else if (target_size > 0 && written < target_size) {
+                err = "truncated 200 response";
+            } else {
+                return true;
+            }
+        } else if (r.status == 416) {
+            if (target_size > 0 && written >= target_size) {
+                return true;
+            }
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "HTTP 416 at offset %llu", static_cast<unsigned long long>(written));
+            err = buf;
+            return false;
+        } else {
+            if (!r.error.empty()) {
+                err = r.error;
+            } else {
+                char buf[64];
+                std::snprintf(buf, sizeof(buf), "HTTP %d", r.status);
+                err = buf;
+            }
+        }
+
+        if (++consecutive_errors > kMaxRetries) {
+            break;
+        }
+        if (on_status) {
+            on_status("Downloading " + rel_path + " (retry " + std::to_string(consecutive_errors) + ")...");
+        }
+        cli.close();
+        if (r.status == 403 || r.status == 410 || consecutive_errors >= 2) {
+            std::string rerr;
+            int64_t     new_len = -1;
+            const std::string refreshed = cli.resolve_url(src_url, &new_len, &rerr, 25);
+            if (!refreshed.empty()) {
+                cdn_url = refreshed;
+                if (new_len > 0 && target_size == 0) {
+                    target_size = static_cast<uint64_t>(new_len);
+                }
+            }
+        }
+        retry_sleep(consecutive_errors);
+    }
+
+#ifndef PS5LM_HOST_TEST
+    if (written == 0) {
+        const FetchResult fr = https_get(src_url, "", sink);
+        if (fr.status >= 200 && fr.status < 300 && fr.error.empty()) {
+            return true;
+        }
+        if (!fr.error.empty()) {
+            err = fr.error;
+        } else {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "HTTP %d", fr.status);
+            err = buf;
+        }
+    }
+#endif
+    return false;
 }
 
 bool copy_file_raw(const std::string & src, const std::string & dst) {
@@ -668,8 +955,19 @@ UpdateView Updater::install_now() {
                 }
                 std::fclose(in);
             }
-        } else {
+        } else if (cfg.fetch_fn) {
             fetch_ok = default_fetch(cfg, f.src_url, sink, nullptr, ferr);
+        } else {
+            fetch_ok = download_file_resumable(
+                f.src_url, f.expected_size, f.rel_path, sink,
+                [&](const std::string & msg) {
+                    const float p = total_expected > 0
+                        ? static_cast<float>(std::min<uint64_t>(done_global, total_expected)) /
+                              static_cast<float>(total_expected) * 0.9f
+                        : 0.1f;
+                    set_status(UpdateState::downloading, msg, "", p);
+                },
+                ferr);
         }
 
         const bool flush_ok = write_ok && std::fflush(out) == 0 && fsync(fileno(out)) == 0;

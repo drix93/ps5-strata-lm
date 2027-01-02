@@ -89,9 +89,9 @@ jobs:
           clang -O2 -I third_party/llama.cpp/vendor/hash \
             -c third_party/llama.cpp/vendor/hash/sha256/sha256.c \
             -o "$RUNNER_TEMP/sha256.o"
-          clang++ -std=c++20 -O2 -Wall -Wextra -DPS5LM_HOST_TEST \
+          clang++ -std=c++20 -O2 -Wall -Wextra -pthread -DPS5LM_HOST_TEST \
             -I third_party/llama.cpp/vendor -I third_party/llama.cpp/vendor/hash -I ps5/app \
-            ps5/app/updater.cpp ps5/app/updater_test.cpp "$RUNNER_TEMP/sha256.o" \
+            ps5/app/fast_http.cpp ps5/app/updater.cpp ps5/app/updater_test.cpp "$RUNNER_TEMP/sha256.o" \
             -o "$RUNNER_TEMP/updater_test"
           "$RUNNER_TEMP/updater_test"
           clang++ -std=c++20 -O2 -Wall -Wextra -pthread -DPS5LM_HOST_TEST \

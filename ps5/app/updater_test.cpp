@@ -1,8 +1,8 @@
 // Host unit test for updater.cpp:
 //   clang -O2 -I third_party/llama.cpp/vendor/hash -c third_party/llama.cpp/vendor/hash/sha256/sha256.c -o build/sha256.o
-//   clang++ -std=c++20 -O2 -Wall -Wextra -DPS5LM_HOST_TEST \
+//   clang++ -std=c++20 -O2 -Wall -Wextra -pthread -DPS5LM_HOST_TEST \
 //     -I third_party/llama.cpp/vendor -I third_party/llama.cpp/vendor/hash -I ps5/app \
-//     ps5/app/updater.cpp ps5/app/updater_test.cpp build/sha256.o -o build/updater_test
+//     ps5/app/fast_http.cpp ps5/app/updater.cpp ps5/app/updater_test.cpp build/sha256.o -o build/updater_test
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "updater.hpp"
 
@@ -12,11 +12,20 @@ extern "C" {
 #include <sha256/sha256.h>
 }
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <atomic>
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -210,6 +219,142 @@ int main() {
         auto res = up.install_now();
         assert(res.state == ps5lm::UpdateState::failed);
         assert(read_file(install / "eboot.bin") == orig);
+    }
+
+    // 5. Real FastHttpClient resumable Range download surviving mid-stream TCP drops + 302 redirect.
+    {
+        const fs::path install = tmp / "resume_install";
+        const std::string orig_eboot = make_fake_fself('O', 96 * 1024);
+        std::string new_eboot = make_fake_fself('R', 96 * 1024);
+        for (size_t i = 4; i < new_eboot.size(); ++i) {
+            new_eboot[i] = static_cast<char>('A' + (i % 26));
+        }
+        write_file(install / "eboot.bin", orig_eboot);
+
+        const int lfd = socket(AF_INET, SOCK_STREAM, 0);
+        assert(lfd >= 0);
+        int yes = 1;
+        setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+        sockaddr_in sa = {};
+        sa.sin_family = AF_INET;
+        sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        sa.sin_port = 0;
+        assert(bind(lfd, reinterpret_cast<sockaddr *>(&sa), sizeof(sa)) == 0);
+        assert(listen(lfd, 8) == 0);
+        socklen_t slen = sizeof(sa);
+        assert(getsockname(lfd, reinterpret_cast<sockaddr *>(&sa), &slen) == 0);
+        const int port = ntohs(sa.sin_port);
+        const std::string base = "http://127.0.0.1:" + std::to_string(port);
+
+        const nlohmann::json manifest = {
+            { "version", "0.10.11" },
+            { "notes", "Resume test" },
+            { "files", nlohmann::json::array({
+                { { "path", "eboot.bin" }, { "asset", "eboot.bin" }, { "size", new_eboot.size() }, { "sha256", sha256_of(new_eboot) } },
+            }) },
+        };
+        const nlohmann::json releases = nlohmann::json::array({
+            {
+                { "tag_name", "v0.10.11-ci" },
+                { "assets", nlohmann::json::array({
+                    { { "name", "update-manifest.json" }, { "browser_download_url", base + "/manifest" } },
+                    { { "name", "eboot.bin" }, { "browser_download_url", base + "/eboot-redir" } },
+                }) },
+            },
+        });
+        const std::string rel_body = releases.dump();
+        const std::string man_body = manifest.dump();
+
+        std::atomic<bool> stop{ false };
+        std::atomic<int>  cdn_hits{ 0 };
+        std::thread srv([&] {
+            while (!stop.load()) {
+                sockaddr_in ca = {};
+                socklen_t clen = sizeof(ca);
+                const int cfd = accept(lfd, reinterpret_cast<sockaddr *>(&ca), &clen);
+                if (cfd < 0) {
+                    break;
+                }
+                char reqbuf[4096];
+                const ssize_t n = recv(cfd, reqbuf, sizeof(reqbuf) - 1, 0);
+                if (n <= 0) {
+                    close(cfd);
+                    continue;
+                }
+                reqbuf[n] = '\0';
+                const std::string req(reqbuf, static_cast<size_t>(n));
+                auto send_all = [&](const std::string & s) {
+                    size_t off = 0;
+                    while (off < s.size()) {
+                        const ssize_t w = send(cfd, s.data() + off, s.size() - off, 0);
+                        if (w <= 0) break;
+                        off += static_cast<size_t>(w);
+                    }
+                };
+                if (req.rfind("GET /releases ", 0) == 0) {
+                    send_all("HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(rel_body.size()) +
+                             "\r\nConnection: close\r\n\r\n" + rel_body);
+                } else if (req.rfind("GET /manifest ", 0) == 0) {
+                    send_all("HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(man_body.size()) +
+                             "\r\nConnection: close\r\n\r\n" + man_body);
+                } else if (req.rfind("GET /eboot-redir ", 0) == 0) {
+                    send_all("HTTP/1.1 302 Found\r\nLocation: " + base + "/eboot-cdn\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                } else if (req.rfind("GET /eboot-cdn ", 0) == 0) {
+                    size_t start = 0, end = new_eboot.size() - 1;
+                    const size_t rpos = req.find("Range: bytes=");
+                    if (rpos != std::string::npos) {
+                        const char * p = req.c_str() + rpos + 13;
+                        start = static_cast<size_t>(std::strtoul(p, nullptr, 10));
+                        const char * dash = std::strchr(p, '-');
+                        if (dash && dash[1] != '\r' && dash[1] != '\n') {
+                            end = static_cast<size_t>(std::strtoul(dash + 1, nullptr, 10));
+                        }
+                    }
+                    end = std::min(end, new_eboot.size() - 1);
+                    const size_t full_len = (end >= start) ? (end - start + 1) : 0;
+                    std::string hdr = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes " +
+                                      std::to_string(start) + "-" + std::to_string(end) + "/" +
+                                      std::to_string(new_eboot.size()) + "\r\nContent-Length: " +
+                                      std::to_string(full_len) + "\r\nConnection: close\r\n\r\n";
+                    if (start == 0 && end == 0) {
+                        // resolve_url() probe
+                        send_all(hdr + new_eboot.substr(0, 1));
+                    } else {
+                        const int hit = cdn_hits.fetch_add(1);
+                        if (hit < 2 && full_len > 20 * 1024) {
+                            // Deliberately truncate mid-stream after 20 KiB on first two transfers.
+                            send_all(hdr + new_eboot.substr(start, 20 * 1024));
+                        } else {
+                            send_all(hdr + new_eboot.substr(start, full_len));
+                        }
+                    }
+                } else {
+                    send_all("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+                close(cfd);
+            }
+        });
+
+        ps5lm::Updater up;
+        ps5lm::UpdaterConfig cfg;
+        cfg.current_version  = "0.10.10";
+        cfg.staged_dir       = (tmp / "missing_resume").string();
+        cfg.install_dir      = install.string();
+        cfg.releases_api_url = base + "/releases";
+        // fetch_fn left null to exercise real FastHttpClient + resumable Range retry!
+        up.configure(cfg);
+
+        auto v1 = up.check_now(false);
+        assert(v1.available && v1.source == "github" && v1.latest_version == "0.10.11");
+        auto v2 = up.install_now();
+        stop.store(true);
+        shutdown(lfd, SHUT_RDWR);
+        close(lfd);
+        srv.join();
+
+        assert(v2.state == ps5lm::UpdateState::ready_restart);
+        assert(cdn_hits.load() >= 3);
+        assert(read_file(install / "eboot.bin") == new_eboot);
     }
 
     fs::remove_all(tmp);
