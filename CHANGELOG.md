@@ -5,6 +5,15 @@ Versions follow [semver](https://semver.org). The app's version is set in
 `v<version>` and ships `ps5lm-strata-v<version>.zip` (see `scripts/release-app.sh`).
 v0.1.x are the original PS5LM payload releases by Mert Cobanov.
 
+## [0.10.14]
+
+### Added
+- **Gemma 4 disk-backed PLE support (`patches/0006-ps5-strata-disk-moe-and-ple.patch`)**:
+  wired `llama_disk_store` `pread` row gathering into `gemma4.cpp` (`llm_graph_input_gemma4_ple`
+  / `build_inp_per_layer`) and made `llama_disk_store`'s direct-mapped PLE row cache adaptive
+  (32 MiB cap, up to 16 KB/row, covering both Qwen4's 72 B rows and Gemma 4 E4B's 8,820 B rows)
+  so Gemma 4 E4B/E2B run cleanly with `--lazy-mode on` without overflowing the 2.14 GiB CPU heap.
+
 ## [0.10.13]
 
 ### Fixed
