@@ -531,7 +531,7 @@ void run_synthetic_tests(double budget) {
         push_u32(h, 0x46554747u);
         push_u32(h, 3);
         push_u64(h, 1);
-        push_u64(h, 12);
+        push_u64(h, 13);
         push_kv_str(h, "general.architecture", "gemma4");
         push_kv_str(h, "general.name", "gemma-4-E4B-it");
         push_kv_u32(h, "gemma4.block_count", 42);
