@@ -322,6 +322,9 @@ ModelInfo parse_model_info(Reader r, const std::string & path, uint64_t file_byt
     const uint64_t head_dim = n_head ? n_embd / n_head : 0;
     m.key_length      = (uint32_t) num("attention.key_length", head_dim);
     m.value_length    = (uint32_t) num("attention.value_length", head_dim);
+    m.shared_kv_layers = (uint32_t) num("attention.shared_kv_layers", 0);
+    m.key_length_swa   = (uint32_t) num("attention.key_length_swa", 0);
+    m.value_length_swa = (uint32_t) num("attention.value_length_swa", 0);
     m.indexer_key_length = (uint32_t) num("attention.indexer.key_length");
     m.indexer_kpool      = (uint32_t) num("attention.compress_ratios");
     m.full_attn_every = (uint32_t) std::max<uint64_t>(1, num("full_attention_interval", 1));
@@ -333,13 +336,14 @@ ModelInfo parse_model_info(Reader r, const std::string & path, uint64_t file_byt
         auto it_pat = arrs.find(a + "attention.sliding_window_pattern");
         if (it_pat != arrs.end() && it_pat->second.size() >= m.n_layer) {
             const auto & pat = it_pat->second;
+            const uint32_t kv_own = m.n_layer > m.shared_kv_layers ? m.n_layer - m.shared_kv_layers : m.n_layer;
             uint32_t n_swa = 0;
-            for (uint32_t il = 0; il < m.n_layer; ++il) {
+            for (uint32_t il = 0; il < kv_own; ++il) {
                 if (pat[il] != 0) {
                     ++n_swa;
                 }
             }
-            if (m.loop_count > 1 && m.loop_end > m.loop_start && m.loop_end <= m.n_layer) {
+            if (m.loop_count > 1 && m.loop_end > m.loop_start && m.loop_end <= kv_own) {
                 uint32_t core_swa = 0;
                 for (uint32_t il = m.loop_start; il < m.loop_end; ++il) {
                     if (pat[il] != 0) {
@@ -349,6 +353,24 @@ ModelInfo parse_model_info(Reader r, const std::string & path, uint64_t file_byt
                 n_swa += (m.loop_count - 1) * core_swa;
             }
             m.n_swa_layers = n_swa;
+            auto it_hkv = arrs.find(a + "attention.head_count_kv");
+            if (it_hkv != arrs.end() && it_hkv->second.size() >= kv_own) {
+                const auto & hkv_arr = it_hkv->second;
+                uint32_t max_full_hkv = 0, max_swa_hkv = 0;
+                for (uint32_t il = 0; il < kv_own; ++il) {
+                    if (pat[il] != 0) {
+                        max_swa_hkv = std::max(max_swa_hkv, (uint32_t) hkv_arr[il]);
+                    } else {
+                        max_full_hkv = std::max(max_full_hkv, (uint32_t) hkv_arr[il]);
+                    }
+                }
+                if (max_full_hkv > 0) {
+                    m.n_head_kv = max_full_hkv;
+                }
+                if (max_swa_hkv > 0) {
+                    m.n_head_kv_swa = max_swa_hkv;
+                }
+            }
         }
     }
     m.n_ctx_train     = (uint32_t) num("context_length");
@@ -491,7 +513,10 @@ double kv_gib_for_ctx(const ModelInfo & m, const std::string & type, uint32_t ct
     double swa_bytes = 0.0;
     if (m.n_swa_layers > 0 && m.swa_window > 0) {
         const double per_elem = type == "f16" ? 2.0 : type == "q8_0" ? 34.0 / 32 : 18.0 / 32;
-        const double attn_dim = (double) m.n_head_kv * (m.key_length + m.value_length);
+        const uint32_t hkv = m.n_head_kv_swa ? m.n_head_kv_swa : m.n_head_kv;
+        const uint32_t kl  = m.key_length_swa ? m.key_length_swa : m.key_length;
+        const uint32_t vl  = m.value_length_swa ? m.value_length_swa : m.value_length;
+        const double attn_dim = (double) hkv * (kl + vl);
         const double swa_tok  = (double) std::min<uint32_t>(ctx, m.swa_window + 256);
         swa_bytes = (double) m.n_swa_layers * attn_dim * per_elem * swa_tok;
     }
@@ -519,7 +544,7 @@ const std::vector<Preset> & presets() {
           { "--temp", "0.6", "--top-p", "0.95", "--top-k", "20", "--min-p", "0" } },
         { "ornith", "Ornith 1.5", "Qwen 3.5 based 9B",
           { "--temp", "0.6", "--top-p", "0.95", "--top-k", "20", "--min-p", "0" } },
-        { "gemma", "Gemma 4", "12B at Q3_K_M / IQ4_XS, E4B at Q4_0",
+        { "gemma", "Gemma 4", "26B-A4B QAT via Strata NVMe, E4B at Q4_0-Q8_0",
           { "--temp", "1.0", "--top-p", "0.95", "--top-k", "64" } },
         { "gpt-oss", "gpt-oss", "20B MoE, 3.6B active; MXFP4 is its only size, so context stays short",
           { "--temp", "1.0", "--top-p", "1.0" }, 16384 },

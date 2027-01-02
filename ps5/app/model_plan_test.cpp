@@ -472,6 +472,89 @@ void run_synthetic_tests(double budget) {
         };
         assert(has_tier(4096) && has_tier(8192) && has_tier(16384) && has_tier(32768) && has_tier(65536));
     }
+
+    // 11. Gemma 4 26B-A4B QAT (uniform Q4_0 + fused gate_up_exps, per-layer SWA head counts/dims).
+    {
+        std::string h;
+        push_u32(h, 0x46554747u);
+        push_u32(h, 3);
+        const uint64_t n_tensors = 2 + 30 * 2;
+        push_u64(h, n_tensors);
+        push_u64(h, 15);
+        push_kv_str(h, "general.architecture", "gemma4");
+        push_kv_str(h, "general.name", "gemma-4-26B-A4B-it-qat");
+        push_kv_u32(h, "gemma4.block_count", 30);
+        push_kv_u32(h, "gemma4.context_length", 262144);
+        push_kv_u32(h, "gemma4.embedding_length", 2816);
+        push_kv_u32(h, "gemma4.attention.head_count", 16);
+        std::vector<uint32_t> hkv, pat;
+        for (uint32_t il = 0; il < 30; ++il) {
+            const bool swa = ((il + 1) % 6) != 0;
+            hkv.push_back(swa ? 8 : 2);
+            pat.push_back(swa ? 1 : 0);
+        }
+        push_kv_u32_arr(h, "gemma4.attention.head_count_kv", hkv);
+        push_kv_u32(h, "gemma4.attention.key_length", 512);
+        push_kv_u32(h, "gemma4.attention.value_length", 512);
+        push_kv_u32(h, "gemma4.attention.key_length_swa", 256);
+        push_kv_u32(h, "gemma4.attention.value_length_swa", 256);
+        push_kv_u32(h, "gemma4.attention.sliding_window", 1024);
+        push_kv_u32_arr(h, "gemma4.attention.sliding_window_pattern", pat);
+        push_kv_u32(h, "gemma4.expert_count", 128);
+        push_kv_u32(h, "gemma4.expert_used_count", 8);
+
+        // Q4_0 resident (~1.29 GiB) + Q4_0 fused gate_up & down experts (~11.96 GiB).
+        push_tensor_desc(h, "token_embd.weight", { 2816, 262144 }, 2);
+        push_tensor_desc(h, "blk.0.attn_q.weight", { 2816, 560000 }, 2);
+        for (uint32_t il = 0; il < 30; ++il) {
+            push_tensor_desc(h, "blk." + std::to_string(il) + ".ffn_gate_up_exps.weight", { 2816, 1408, 128 }, 2);
+            push_tensor_desc(h, "blk." + std::to_string(il) + ".ffn_down_exps.weight", { 704, 2816, 128 }, 2);
+        }
+
+        const ps5lm::ModelInfo m = ps5lm::read_model_header("gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf", h, 14249047104ULL);
+        assert(m.ok && m.parsed_tensors);
+        assert(m.arch == "gemma4");
+        assert(m.n_swa_layers == 25 && m.n_kv_layers() == 5);
+        assert(m.n_head_kv == 2 && m.n_head_kv_swa == 8);
+        assert(m.key_length_swa == 256 && m.value_length_swa == 256);
+
+        const ps5lm::Plan p = ps5lm::plan_model(m, 11.55, 32768);
+        assert(p.fits && p.strata_moe);
+        assert(p.ctx == 32768 && p.kv_type == "q8_0");
+        assert(p.kv_gib < 0.50);
+        assert(p.moe_cache_gib >= 7.9);
+    }
+
+    // 12. Gemma 4 E4B (42 layers, 18 shared KV layers -> 24 owned: 20 SWA / 4 full).
+    {
+        std::string h;
+        push_u32(h, 0x46554747u);
+        push_u32(h, 3);
+        push_u64(h, 1);
+        push_u64(h, 12);
+        push_kv_str(h, "general.architecture", "gemma4");
+        push_kv_str(h, "general.name", "gemma-4-E4B-it");
+        push_kv_u32(h, "gemma4.block_count", 42);
+        push_kv_u32(h, "gemma4.attention.shared_kv_layers", 18);
+        push_kv_u32(h, "gemma4.context_length", 131072);
+        push_kv_u32(h, "gemma4.embedding_length", 2560);
+        push_kv_u32(h, "gemma4.attention.head_count", 8);
+        push_kv_u32(h, "gemma4.attention.head_count_kv", 2);
+        push_kv_u32(h, "gemma4.attention.key_length", 512);
+        push_kv_u32(h, "gemma4.attention.value_length", 512);
+        push_kv_u32(h, "gemma4.attention.key_length_swa", 256);
+        push_kv_u32(h, "gemma4.attention.sliding_window", 512);
+        std::vector<uint32_t> pat;
+        for (uint32_t il = 0; il < 42; ++il) {
+            pat.push_back(((il + 1) % 6) == 0 ? 0 : 1);
+        }
+        push_kv_u32_arr(h, "gemma4.attention.sliding_window_pattern", pat);
+        push_tensor_desc(h, "token_embd.weight", { 2560, 262144 }, 2);
+
+        const ps5lm::ModelInfo m = ps5lm::read_model_header("gemma-4-E4B-it-UD-Q8_K_XL.gguf", h, 8711300000ULL);
+        assert(m.ok && m.parsed_tensors);
+        assert(m.n_swa_layers == 20 && m.n_kv_layers() == 4);
+    }
 }
 
 }  // namespace

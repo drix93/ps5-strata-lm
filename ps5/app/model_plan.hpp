@@ -27,8 +27,12 @@ struct ModelInfo {
     bool        parsed_tensors     = false;
     uint32_t    n_layer            = 0;
     uint32_t    n_head_kv          = 0;
+    uint32_t    n_head_kv_swa      = 0;   // SWA-layer KV head count (0 => use n_head_kv)
     uint32_t    key_length         = 0;   // per KV head
     uint32_t    value_length       = 0;
+    uint32_t    key_length_swa     = 0;   // SWA-layer key head dim (0 => use key_length)
+    uint32_t    value_length_swa   = 0;   // SWA-layer value head dim (0 => use value_length)
+    uint32_t    shared_kv_layers   = 0;   // trailing layers sharing earlier KV caches (e.g. Gemma 4 E4B)
     uint32_t    indexer_key_length = 0;   // QSA/DSA indexer key dim (0 if absent)
     uint32_t    indexer_kpool      = 0;   // nonzero when indexer pools keys (stores raw | pooled = 2x)
     uint32_t    full_attn_every    = 1;   // 1: every layer is attention
@@ -54,11 +58,12 @@ struct ModelInfo {
         return n_layer + (loop_count > 1 && loop_end > loop_start ? (loop_count - 1) * (loop_end - loop_start) : 0);
     }
     uint32_t n_kv_layers() const {
+        const uint32_t logical = n_logical_layers();
+        const uint32_t owned   = logical > shared_kv_layers ? logical - shared_kv_layers : 0;
         if (n_swa_layers > 0) {
-            const uint32_t total = n_logical_layers();
-            return total > n_swa_layers ? total - n_swa_layers : 0;
+            return owned > n_swa_layers ? owned - n_swa_layers : 0;
         }
-        return full_attn_every > 1 ? n_layer / full_attn_every : n_layer;
+        return full_attn_every > 1 ? owned / full_attn_every : owned;
     }
 };
 

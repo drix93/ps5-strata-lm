@@ -5,6 +5,21 @@ Versions follow [semver](https://semver.org). The app's version is set in
 `v<version>` and ships `ps5lm-strata-v<version>.zip` (see `scripts/release-app.sh`).
 v0.1.x are the original PS5LM payload releases by Mert Cobanov.
 
+## [0.10.12]
+
+### Fixed
+- **Uniform fused-MoE (`gate_up_exps`) Vulkan 4 GiB bank limit (`patches/0006-ps5-strata-disk-moe-and-ple.patch`)**:
+  added Pass 4 in `llama_moe_cache` to automatically split any cache group whose largest
+  single bank tensor exceeds 3.5 GiB into contiguous layer sub-groups so every Vulkan bank
+  buffer stays safely under PS5 RADV's 4 GiB `maxBufferSize` / `maxStorageBufferRange` cap
+  (fixes `gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf` failing with `ErrorOutOfDeviceMemory` at
+  `5.21 GiB`).
+- **Gemma 4 per-layer SWA / shared-KV memory planning (`model_plan.{hpp,cpp}`, `model_plan_test.cpp`)**:
+  parsed `attention.key_length_swa`, `attention.value_length_swa`, `attention.shared_kv_layers`,
+  and separate SWA vs full-attention `attention.head_count_kv` arrays so Gemma 4 26B-A4B and
+  E4B compute exact KV budgets (unlocks `32k q8_0` KV with larger Strata expert cache on
+  Gemma 4 26B-A4B QAT).
+
 ## [0.10.11]
 
 ### Added
