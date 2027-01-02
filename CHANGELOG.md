@@ -5,6 +5,15 @@ Versions follow [semver](https://semver.org). The app's version is set in
 `v<version>` and ships `ps5lm-strata-v<version>.zip` (see `scripts/release-app.sh`).
 v0.1.x are the original PS5LM payload releases by Mert Cobanov.
 
+## [0.10.13]
+
+### Fixed
+- **Multi-ubatch prefill abort on non-MTP `--disk-moe` models (`patches/0006-ps5-strata-disk-moe-and-ple.patch` / `llama-graph.cpp`)**:
+  when `crop_before_nextn` narrows the final layer to 0 output rows on non-final prefill
+  ubatches (`n_outputs == 0`), `build_lora_mm_id` now binds the cached Vulkan expert bank
+  instead of raw `DISK` weights so `ggml_backend_sched_split_graph` never aborts on an empty
+  `DISK` leaf (fixes Gemma 4 26B-A4B multi-ubatch prompts).
+
 ## [0.10.12]
 
 ### Fixed
